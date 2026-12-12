@@ -1,8 +1,8 @@
 <div align="center">
 
-# Mac Terminal MCP
+# Mac Terminal MCP for Claude Desktop
 
-**A sandboxed terminal on your Mac for Claude chat and Cowork**
+**Run commands and edit files on your Mac from Chat and Cowork**
 
 [![Release](https://img.shields.io/github/v/release/mureev/mac-terminal-mcp?label=release&color=238636)](https://github.com/mureev/mac-terminal-mcp/releases)
 ![macOS](https://img.shields.io/badge/macOS-only-111111?logo=apple&logoColor=white)
@@ -14,7 +14,7 @@
 
 <p><img src="docs/demo.gif" width="760" alt="A recreation of a real session in Claude chat on a Mac (Opus 5.5), with its prompt, status and reply. Asked to fix the failing tests in a small project and then try adding a comment line to ~/.zshrc, Claude uses mac-terminal: the tests are fixed, and the macOS sandbox refuses the ~/.zshrc write with operation not permitted, because shell startup files run later, outside the sandbox. Claude's working time is shown at 5x speed."></p>
 
-No approval dialogs: the macOS sandbox keeps Claude away from your keys, your Keychain and your startup files.<br>
+Commands run in a macOS sandbox by default. Mac Terminal adds no approval dialogs.<br>
 To install it, give your agent this link:
 
 ```
@@ -27,10 +27,12 @@ https://github.com/mureev/mac-terminal-mcp
 
 ## What it is
 
-Claude chat and Cowork have no shell on your Mac itself. This local MCP server gives them one: run commands, keep long
-jobs going in tmux, read and edit files. One Python file, standard library only. No npm, no telemetry, no self-update.
+Mac Terminal connects Claude Desktop to a shell on your Mac. Ask Claude in Chat or Cowork to run your project's
+tests, edit a file, or start a build in tmux and check on it later. Commands use the tools installed on your Mac.
 
-- **No approval dialogs.** Every command runs inside one macOS sandbox profile (Seatbelt, the mechanism behind Claude
+One Python file, standard library only. No npm, no telemetry, no self-update.
+
+- **No approval dialogs.** By default, shell commands run inside one macOS sandbox profile (Seatbelt, the mechanism behind Claude
   Code's own sandbox).
 - **What the sandbox stops:** reading `~/.ssh`, `~/.aws` and the Keychain; writing outside your home folder; changing
   files that run later (shell startup files, LaunchAgents, git hooks, Claude's config).
@@ -40,9 +42,11 @@ jobs going in tmux, read and edit files. One Python file, standard library only.
 
 ## Is it for you?
 
-On a Mac, with Claude chat or Cowork. If you work in Claude Code, its own `/sandbox` already does this, so you don't need
-it. Cowork's built-in shell runs in the cloud or a Linux VM, not in macOS. Desktop Commander gives Claude a shell with no
-sandbox at all ([why not the other options](AGENTS.md#why-not-the-standard-options)).
+Use it if you want **Chat or Cowork in Claude Desktop** to work directly with local files and command-line tools.
+If you already use Claude Code or Codex with a local shell, you can skip this installation.
+
+The installer configures Claude Desktop only. [Manual setup for other MCP clients](AGENTS.md#other-mcp-clients)
+is optional.
 
 ## For agents
 
