@@ -2015,7 +2015,7 @@ def t_keep_awake(a: dict) -> str:
     if not os.access(exe, os.X_OK):
         raise Refused("no /usr/bin/caffeinate (macOS only)")
     hours = n_arg(a, "hours", 0, 0, 24)
-    r = subprocess.run(["/usr/bin/pgrep", "-x", "Claude"], stdout=PIPE, stderr=DEVNULL)
+    r = subprocess.run(["/usr/bin/pgrep", "-u", str(os.geteuid()), "-x", "Claude"], stdout=PIPE, stderr=DEVNULL)
     pids = r.stdout.decode().split()
     claude_pid = int(pids[0]) if pids else None
     argv = [exe, "-dims"]
