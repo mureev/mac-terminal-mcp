@@ -43,6 +43,7 @@ import datetime as dt
 import difflib
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -59,7 +60,7 @@ import traceback
 import zipfile
 from xml.etree import ElementTree as ET
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 # The name, in as few places as possible: the MCP server key, its folders and tmux socket, its markers (APP); what
 # people read (APP_TITLE); the prefix of its environment variables (APP_ENV: MAC_TERMINAL=1 in every command it runs,
 # MAC_TERMINAL_POLICY for the policy file). 0.6 and before were "mac-ops" / MAC_OPS.
@@ -1707,6 +1708,14 @@ def read_bytes(path: str, limit: int = 5_000_000) -> bytes:
     return data
 
 
+def file_lines(text: str) -> list[str]:
+    # Normalize file line endings without splitting on other Unicode whitespace.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def t_read_file(a: dict) -> str:
     path = path_arg(a)
     if not os.path.isfile(path):
@@ -1720,9 +1729,13 @@ def t_read_file(a: dict) -> str:
         text = read_bytes(path).decode("utf-8", "replace")
         if "\0" in text[:8192]:
             raise Refused(f"{path} looks binary (read_file reads text, .docx, .xlsx, .pptx and .pdf)")
-    lines = text.split("\n")
+    lines = file_lines(text)
     offset = int(n_arg(a, "offset", 1, 1, 10 ** 7))
     limit = int(n_arg(a, "limit", 400, 1, 2000))
+    if not lines and offset == 1:
+        return f"{path}: empty file (0 lines)"
+    if offset > len(lines):
+        return f"{path}: offset {offset} past end of file ({len(lines)} lines)"
     chunk = lines[offset - 1:offset - 1 + limit]
     body = "\n".join(f"{i:>6}\t{ln}" for i, ln in enumerate(chunk, offset))
     return f"{path}: lines {offset}-{offset + len(chunk) - 1} of {len(lines)}\n" + clip(
@@ -1860,7 +1873,7 @@ def _char_diff(want: str, found: str, keep: int = 60) -> str:
 
 
 def _numbered(text: str, first: int, last: int) -> str:
-    lines = text.split("\n")
+    lines = file_lines(text)
     first, last = max(1, first), min(len(lines), last)
     return "\n".join(f"{i:>6}\t{lines[i - 1]}" for i in range(first, last + 1))
 
@@ -1885,11 +1898,21 @@ def t_edit_file(a: dict) -> str:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise Refused(f"{path} is not UTF-8 text: edit_file changes text files only")
-    if old not in text and "\r\n" in text and "\r\n" not in old:     # the file has Windows line ends
-        old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+    # Adapt LF input only when the file uses a consistent non-LF convention.
+    ending = "\r" if "\r" in text and "\n" not in text else "\n"
+    if "\r\n" in text and text.count("\r") == text.count("\n") == text.count("\r\n"):
+        ending = "\r\n"
+    if ending != "\n":
+        if "\r" not in old:
+            old = old.replace("\n", ending)
+        if "\r" not in new:
+            new = new.replace("\n", ending)
+    if old == new:
+        raise Refused("nothing to change after matching line endings")
     n = text.count(old)
     if n == 0:
-        near = _near(text, old)
+        near = _near(text.replace("\r\n", "\n").replace("\r", "\n"),
+                     old.replace("\r\n", "\n").replace("\r", "\n"))
         if near is None or near[0] < 0.5:
             hint = f" The closest stretch (line {near[1]}) is only {near[0]:.0%} similar." if near else ""
             raise Refused(f"old_string is not in {path}.{hint} Nothing was changed: read_file it and copy the "
@@ -1901,7 +1924,8 @@ def t_edit_file(a: dict) -> str:
                       f"{shown(_char_diff(old, found), 900, 300)}\n"
                       "({-…-} is what you sent, {+…+} what the file has.) Nothing was changed, and a near match "
                       "is never applied: call edit_file again with the file's exact text.")
-    at = [text.count("\n", 0, i) + 1 for i in _find_all(text, old)][:12]
+    at = [text.count("\n", 0, i) + text.count("\r", 0, i) - text.count("\r\n", 0, i) + 1
+          for i in itertools.islice(_find_all(text, old), 12)]
     if n > 1 and not every:
         raise Refused(f"old_string occurs {n} times in {path} (lines {', '.join(map(str, at))}"
                       f"{', ...' if n > 12 else ''}): add surrounding lines to make it unique, or replace_all=true")
@@ -1911,7 +1935,7 @@ def t_edit_file(a: dict) -> str:
         raise Refused(f"{path} changed while this edit was being made; nothing was written. Read it again.")
     write_text(path, after, "overwrite", False)
     first = at[0]                                       # the text before the first change did not move
-    span = new.count("\n") + 1
+    span = new.count(ending) + 1
     return (f"edited {path}: {n} replacement{'s' if n > 1 else ''} at {where}. Now:\n"
             + _numbered(after, first - 3, first + span + 2))
 
@@ -1966,10 +1990,6 @@ def t_notify(a: dict) -> str:
 def _is_caffeinate(pid) -> bool:
     if not pid:
         return False
-    try:
-        os.waitpid(int(pid), os.WNOHANG)               # reap it if it was ours and has exited
-    except (ChildProcessError, OSError):
-        pass
     r = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="], stdout=PIPE, stderr=DEVNULL)
     return r.returncode == 0 and r.stdout.decode().strip().endswith("caffeinate")
 
@@ -1988,7 +2008,6 @@ def t_keep_awake(a: dict) -> str:
         return f"keeping the Mac awake (caffeinate -dims, pid {cur['pid']}) {until}".rstrip()
     if alive:
         os.kill(int(cur["pid"]), signal.SIGTERM)
-        _is_caffeinate(cur["pid"])
     if mode == "off":
         save_json(st, {})
         return "released: the Mac sleeps normally again" if alive else "was not keeping the Mac awake"
@@ -2008,6 +2027,8 @@ def t_keep_awake(a: dict) -> str:
         hours = 4
         argv += ["-t", str(4 * 3600)]
     p = subprocess.Popen(argv, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)
+    # Reap our child even if the client never asks for status again.
+    threading.Thread(target=p.wait, daemon=True).start()
     save_json(st, {"pid": p.pid, "started": now_iso(), "hours": hours, "claude_pid": claude_pid})
     until = "until Claude desktop quits" if claude_pid else ""
     if hours:

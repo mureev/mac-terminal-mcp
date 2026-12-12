@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 — 2026-12-12
+
+- Keep bulk edits responsive by computing line numbers only for the matches shown in the report.
+- Report accurate file line counts for common line endings, empty files and offsets past the last line.
+- Keep the existing line ending convention when expanding a single line into several lines.
+- Reap the keep-awake helper when it exits even if no further status call arrives.
+
 ## 0.8.0 — 2026-11-25 — terminal output cursors and audit outcomes
 
 - **Read new terminal output in order.** Start a tmux session with `record_output=true`, then use `session_read`

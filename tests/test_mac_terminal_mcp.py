@@ -304,6 +304,16 @@ class Files(Base):
         self.assertIn("     3\t3", t)
         self.assertNotIn("\t4", t)
 
+    def test_file_line_ranges(self):
+        path = os.path.join(self.home, "rows.txt")
+        for text, count in [("", 0), ("one\n", 1), ("one\r\n\r\n", 2), ("one\rtwo", 2), ("one\ntwo", 2)]:
+            with self.subTest(text=text):
+                self.ok("write_file", path=path, content=text, mode="overwrite")
+                reply = self.ok("read_file", path=path)
+                self.assertIn(f"lines 1-{count} of {count}" if count else "empty file", reply)
+                self.assertNotIn("\r", reply)
+                self.assertIn("past end", self.ok("read_file", path=path, offset=count + 2))
+
     def test_denied_and_binary(self):
         os.makedirs(os.path.join(self.tmp, "secret"))
         s = os.path.join(self.tmp, "secret", "k")
@@ -332,6 +342,21 @@ class Edit(Base):
         with open(self.f, newline="") as f:
             return f.read()
 
+    def test_bulk_edit_only_locates_the_reported_matches(self):
+        with open(self.f, "w") as f:
+            f.write("item = 1\n" * 20000)
+        find = M._find_all
+
+        def bounded(text, sub):
+            for number, pos in enumerate(find(text, sub)):
+                self.assertLess(number, 12)
+                yield pos
+
+        with patch.object(M, "_find_all", bounded):
+            result = self.ok("edit_file", path=self.f, old_string="item", new_string="row", replace_all=True)
+        self.assertIn("20000 replacements", result)
+        self.assertEqual(self.text(), "row = 1\n" * 20000)
+
     def test_exact_unique_and_replace_all(self):
         t = self.ok("edit_file", path=self.f, old_string="def a():\n    return 1", new_string="def a():\n    return 2")
         self.assertIn("1 replacement at line 1", t)
@@ -357,6 +382,26 @@ class Edit(Base):
         self.assertIn("ret{-ru-}{+ur+}n 1", t)
         self.assertIn("not in", self.refused("edit_file", path=self.f, old_string="zzzz qqqq wwww", new_string="x"))
         self.assertEqual(self.text(), before)
+
+    def test_multiline_insert_keeps_existing_line_endings(self):
+        for ending in ("\r", "\r\n", "\n"):
+            with self.subTest(ending=ending):
+                with open(self.f, "w", newline="") as f:
+                    f.write("first" + ending + "second" + ending)
+                result = self.ok("edit_file", path=self.f, old_string="second", new_string="two\nthree")
+                self.assertEqual(self.text(), ending.join(["first", "two", "three", ""]))
+                self.assertIn("replacement at line 2", result)
+                self.assertIn("     3\tthree", result)
+                self.assertNotIn("     4\t", result)
+                self.assertIn("line 3", self.refused("edit_file", path=self.f, old_string="threee", new_string="3"))
+
+    def test_mixed_endings_preserve_exact_replacement_and_line_numbers(self):
+        with open(self.f, "wb") as f:
+            f.write(b"first\rsecond\r\nthird")
+        self.assertIn("line 2", self.refused("edit_file", path=self.f, old_string="secondd", new_string="two"))
+        result = self.ok("edit_file", path=self.f, old_string="second", new_string="new\nrow")
+        self.assertIn("replacement at line 2", result)
+        self.assertEqual(self.text(), "first\rnew\nrow\r\nthird")
 
     def test_line_ends_encodings_and_nonsense(self):
         with open(self.f, "wb") as f:
@@ -577,6 +622,15 @@ class NoRemoteHosts(Base):
 
 @unittest.skipUnless(ON_MAC, "macOS only")
 class MacOnly(Base):
+    def test_keep_awake_reaps_helper_without_another_request(self):
+        waited = threading.Event()
+        with patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"")), \
+                patch.object(M.subprocess, "Popen") as start:
+            start.return_value.pid = 123
+            start.return_value.wait.side_effect = waited.set
+            self.ok("keep_awake", mode="on", hours=1)
+            self.assertTrue(waited.wait(2))
+
     def test_keep_awake_cycle(self):
         self.ok("keep_awake", mode="on", hours=0.01)
         self.assertIn("keeping the Mac awake", self.ok("keep_awake", mode="status"))
