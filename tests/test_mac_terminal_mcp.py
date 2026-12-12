@@ -622,6 +622,14 @@ class NoRemoteHosts(Base):
 
 @unittest.skipUnless(ON_MAC, "macOS only")
 class MacOnly(Base):
+    def test_keep_awake_only_follows_this_users_app(self):
+        with patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"456\n")) as lookup, \
+                patch.object(M.subprocess, "Popen") as start:
+            start.return_value.pid = 123
+            self.ok("keep_awake", mode="on")
+            self.assertEqual(lookup.call_args.args[0], ["/usr/bin/pgrep", "-u", str(os.geteuid()), "-x", "Claude"])
+            self.assertEqual(start.call_args.args[0][-2:], ["-w", "456"])
+
     def test_keep_awake_reaps_helper_without_another_request(self):
         waited = threading.Event()
         with patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"")), \
@@ -734,6 +742,18 @@ class Installer(unittest.TestCase):
     def sh(self, *args, env=None):
         return subprocess.run(["/bin/bash", os.path.join(ROOT, "install.sh"), *args], capture_output=True, text=True,
                               env=env or self.env, timeout=170)
+
+    def test_installer_only_checks_the_current_account(self):
+        with open(os.path.join(ROOT, "install.sh")) as script:
+            lookup = next(line for line in script if line.startswith("claude_running()"))
+        probe = lookup + """
+            unset SKIP_APP_CONTROL
+            pgrep() { [[ "$*" == "-u $EUID -x Claude" ]]; }
+            claude_running || exit 1
+            SKIP_APP_CONTROL=1
+            ! claude_running
+        """
+        subprocess.run(["/bin/bash", "-c", probe], check=True)
 
     def servers(self):
         with open(self.cfg) as f:
