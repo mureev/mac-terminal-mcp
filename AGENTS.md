@@ -1,23 +1,23 @@
-# Mac Terminal MCP: instructions for agents
+# Mac Terminal MCP for Claude Desktop
 
 For the agent installing it, then the one using it. Collapsed sections are part of the instructions: read them
 too. The short version for people is the [README](README.md).
 
 ## What you are installing
 
-A local [MCP](https://modelcontextprotocol.io) server (stdio) that gives Claude a terminal on macOS: run commands, keep
+A local [MCP](https://modelcontextprotocol.io) server (stdio) for Chat and Cowork in Claude Desktop on macOS. Run commands, keep
 long jobs going in tmux sessions, read and edit files, open things, keep the Mac awake. One Python file, standard
 library only, run by the system Python. No npm, no pip, no network calls, no telemetry, no self-update. MIT.
 
-There are no approval dialogs. Every shell command runs inside one macOS sandbox profile, *the fence* (Seatbelt, the
+There are no approval dialogs. By default, shell commands run inside one macOS sandbox profile, *the fence* (Seatbelt, the
 mechanism Claude Code's own sandbox uses on macOS). It lets Claude read the Mac, change files in the home folder,
 build, test and use the network. It stops reading `~/.ssh`, `~/.aws` and the Keychain, writing outside the home folder,
 and changing files that run later outside the sandbox (shell startup files, LaunchAgents, git hooks and config, editor
 tasks, MCP and Claude Code config). When the fence blocks something the user plainly asked for, Claude reruns it with
 `outside_sandbox=true` and a one-line why, which is logged.
 
-Works with the Claude desktop app (chat and Cowork) through the installer, and with any stdio MCP client by hand (see
-[Other MCP clients](#other-mcp-clients)). macOS only. It was called Mac Ops until 0.7.
+The installer configures Claude Desktop only. [Other MCP clients](#other-mcp-clients) require manual setup.
+macOS only. It was called Mac Ops until 0.7.
 
 ### Why not the standard options
 
