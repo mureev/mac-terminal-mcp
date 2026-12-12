@@ -1,0 +1,46 @@
+name: Terminal tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tmux if missing
+        shell: bash
+        run: |
+          if ! command -v tmux >/dev/null; then
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              brew install tmux
+            else
+              sudo apt-get update
+              sudo apt-get install -y tmux
+            fi
+          fi
+          tmux -V
+      - name: Run the suite with system Python
+        shell: bash
+        run: |
+          set -eo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then export TMPDIR=/tmp; fi
+          /usr/bin/python3 -B -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/terminal-tests.log"
+          grep -q '^Ran [1-9]' "$RUNNER_TEMP/terminal-tests.log"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            grep -q '^OK$' "$RUNNER_TEMP/terminal-tests.log"
+          fi
