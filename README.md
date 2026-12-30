@@ -108,6 +108,9 @@ local calls. A failed initial audit write stops the tool. A missing completion r
 See the [safety model](docs/runbook.md#safety-model) for exact limits, including optional Keychain guards.
 File rules and command text checks cannot prevent all remote access or protect every secret.
 
+The design records explain [why clients share an installation](docs/adr/0001-shared-installation.md)
+and [which calls use the shell sandbox](docs/adr/0002-shell-trust.md).
+
 ## Operations
 
 [Update and remove](docs/runbook.md#update-remove-upgrade-from-mac-ops) · [Recovery](docs/runbook.md#recovery) ·
