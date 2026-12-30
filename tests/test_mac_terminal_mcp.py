@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -767,9 +768,23 @@ class Installer(unittest.TestCase):
         self.env.update(HOME=self.home, MCP_DEST=self.dest, CLAUDE_CONFIG=self.cfg, SKIP_APP_CONTROL="1",
                         TMPDIR=os.environ.get("TMPDIR", "/tmp"))
 
+        self.source = Path(self.t) / "source"
+        self.source.mkdir()
+        for filename in ("install.sh", "mac_terminal_mcp.py"):
+            shutil.copyfile(Path(ROOT) / filename, self.source / filename)
+        policy = json.loads((Path(ROOT) / "policy.json").read_text())
+        policy["tmux_socket"] = os.path.basename(self.t)
+        (self.source / "policy.json").write_text(json.dumps(policy))
+        self.inst = Path(self.dest) / "mac-terminal"
+
     def sh(self, *args, env=None):
-        return subprocess.run(["/bin/bash", os.path.join(ROOT, "install.sh"), *args], capture_output=True, text=True,
-                              env=env or self.env, timeout=170)
+        return subprocess.run(
+            ["/bin/bash", str(self.source / "install.sh"), *args],
+            capture_output=True,
+            text=True,
+            env=env or self.env,
+            timeout=170,
+        )
 
     def test_installer_only_checks_the_current_account(self):
         with open(os.path.join(ROOT, "install.sh")) as script:
@@ -788,7 +803,7 @@ class Installer(unittest.TestCase):
             return json.load(f)["mcpServers"]
 
     @unittest.skipUnless(os.access("/usr/bin/python3", os.X_OK), "install.sh needs /usr/bin/python3")
-    def test_upgrade_from_mac_ops(self):
+    def test_F4_upgrade_from_mac_ops(self):
         r = self.sh("--check")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('Old Mac Ops entry "mac-ops" in the Claude config', r.stdout)
@@ -889,6 +904,108 @@ class Installer(unittest.TestCase):
         self.assertEqual(init["serverInfo"]["name"], "mac-terminal")
         self.assertFalse(read.get("isError"), read)
         self.assertIn("Shared copy still works", read["content"][0]["text"])
+
+    def test_F4_unknown_files_stop_removal_and_migration(self):
+        self.inst.mkdir()
+        config = Path(self.cfg).read_bytes()
+        for directory, option in ((self.inst, "--remove"), (Path(self.dest) / "mac-ops", "--skip-tests")):
+            marker = directory / "other.txt"
+            marker.write_text("keep")
+            result = self.sh(option)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unexpected contents", result.stderr)
+            self.assertEqual(marker.read_text(), "keep")
+            self.assertEqual(Path(self.cfg).read_bytes(), config)
+            marker.unlink()
+
+    def test_disabled_fence_is_unverified(self):
+        policy = self.source / "policy.json"
+        policy.write_text(json.dumps({**json.loads(policy.read_text()), "sandbox_selftest": False}))
+        result = self.sh("--skip-tests")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Sandbox unverified", result.stdout)
+        self.assertNotIn("works here", result.stdout)
+
+    def test_invalid_config_leaves_existing_install_untouched(self):
+        self.inst.mkdir()
+        marker = self.inst / "INSTALLED"
+        marker.write_text("original")
+        for raw in ("{", "[]", '{"mcpServers": null}', '{"mcpServers": {}, "mcpServers": {}}'):
+            with self.subTest(raw=raw):
+                Path(self.cfg).write_text(raw)
+                r = self.sh("--skip-tests")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("Claude config", r.stderr)
+                self.assertEqual(Path(self.cfg).read_text(), raw)
+                self.assertEqual(list(self.inst.iterdir()), [marker])
+                self.assertEqual(marker.read_text(), "original")
+                self.assertFalse((Path(self.dest) / "backups").exists())
+
+    def test_check_compares_entry_and_installed_policy_without_echoing_arguments(self):
+        r = self.sh("--skip-tests")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Installed policy matches", self.sh("--check").stdout)
+        policy = self.inst / "policy.json"
+        data = json.loads(policy.read_text())
+        data["network"] = not data["network"]
+        policy.chmod(0o600)
+        policy.write_text(json.dumps(data))
+        servers = self.servers()
+        entry = servers["mac-terminal"]
+        entry["env"]["MAC_TERMINAL_POLICY"] = "wrong-policy"
+        Path(self.cfg).write_text(json.dumps({"mcpServers": servers}))
+        r = self.sh("--check")
+        self.assertIn("entry differs", r.stdout)
+        self.assertIn("Installed policy differs", r.stdout)
+        entry["args"].append("private-argument")
+        Path(self.cfg).write_text(json.dumps({"mcpServers": servers}))
+        r = self.sh("--check")
+        self.assertNotIn("private-argument", r.stdout + r.stderr)
+        self.assertIn("entry differs", r.stdout)
+        r = self.sh("--skip-tests")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        checked = self.sh("--check")
+        self.assertIn("entry present", checked.stdout)
+        self.assertIn("Installed policy matches", checked.stdout)
+        self.assertFalse(list(Path(self.dest).glob(".previous-*")))
+
+    def test_F4_failed_upgrade_keeps_previous_server_runnable(self):
+        r = self.sh("--skip-tests")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        config = Path(self.cfg).read_bytes()
+        files = {f.name: f.read_bytes() for f in self.inst.iterdir()}
+        server = self.source / "mac_terminal_mcp.py"
+        original = server.read_text()
+        server.write_text('raise SystemExit("private-error")')
+        r = self.sh("--skip-tests")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("handshake", r.stderr)
+        self.assertNotIn("private-error", r.stdout + r.stderr)
+        self.assertEqual(files, {f.name: f.read_bytes() for f in self.inst.iterdir()})
+        server.write_text(original + "\n# new version\n")
+        script = self.source / "install.sh"
+        script.write_text(script.read_text().replace("os.replace(tmp, p)", 'raise OSError("publish failure")', 1))
+        r = self.sh("--skip-tests")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("publish failure", r.stderr)
+        self.assertEqual(files, {f.name: f.read_bytes() for f in self.inst.iterdir()})
+        self.assertEqual(Path(self.cfg).read_bytes(), config)
+        backups = list((Path(self.dest) / "backups").iterdir())
+        self.assertEqual(len(backups), 2)
+        self.assertIn(config, [f.read_bytes() for f in backups])
+        self.assertFalse(list(Path(self.dest).glob(".candidate-*")))
+        self.assertFalse(list(Path(self.dest).glob(".previous-*")))
+        entry = self.servers()["mac-terminal"]
+        r = subprocess.run(
+            [entry["command"], *entry["args"]],
+            env={**self.env, **entry["env"]},
+            input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        self.assertIn("run", [t["name"] for t in json.loads(r.stdout)["result"]["tools"]])
 
     def test_refuses_to_install_from_a_command_it_runs(self):
         for var in ("MAC_TERMINAL", "MAC_OPS"):

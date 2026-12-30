@@ -43,10 +43,11 @@ If the user keeps code somewhere else (`~/Developer`, `~/src`...), put that fold
 3. Look first: `bash install.sh --check` changes nothing and shows Python, tmux, any installed copy, the Claude config
    entry and any old Mac Ops install.
 4. Install: `bash install.sh`. It runs the test suite first (a minute or two; some probes also use scratch files in home),
-   installs a read-only copy to `~/.config/claude-mcp/mac-terminal/`, checks it answers the MCP handshake, runs the
-   sandbox self-test, backs up `claude_desktop_config.json` to `~/.config/claude-mcp/backups/`, and adds or replaces
+   stages a read-only copy, checks it answers the MCP handshake, runs the
+   sandbox self-test, backs up `claude_desktop_config.json` to `~/.config/claude-mcp/backups/`, publishes the copy at `~/.config/claude-mcp/mac-terminal/` and adds or replaces
    only the `mac-terminal` entry. Read its output: a `!` line is a warning to pass on.
-5. `bash install.sh --check` again: the entry should be present and the installed copy should match the folder.
+5. `bash install.sh --check` again: check for the exact entry, matching server and matching policy
+   (including the resolved tmux path). Read warnings even on exit 0. This checks files, not active processes.
 
 **Then tell the user:**
 
@@ -58,7 +59,7 @@ If the user keeps code somewhere else (`~/Developer`, `~/src`...), put that fold
 - Watch Claude's sessions any time: `tmux -L mac-terminal ls`, then `tmux -L mac-terminal attach -t <name>` (detach:
   Ctrl-b d). Call metadata is logged to `~/.local/state/mac-terminal/audit.jsonl`.
 
-**If it went wrong:** the installer may stop with `STOPPED: ...` and the reason. If the tests fail, nothing was installed
+**If it went wrong:** read stderr as well as warnings. If the tests fail, nothing was installed
 (the log path is printed). If the sandbox self-test fails, the server still installs, but ordinary shell requests are refused by default. Explicit outside requests still work when allowed; `status` says why.
 
 ### Update, remove, upgrade from Mac Ops
@@ -76,7 +77,11 @@ If the user keeps code somewhere else (`~/Developer`, `~/src`...), put that fold
 
 Before updating, save the previous revision, policy and any local edits privately. Stop all clients using the copy.
 Review the changes, including installer and test code. Config backups under `~/.config/claude-mcp/backups/`
-can include credentials. Keep them private. For a failed update, quit Desktop, inspect the installed copy and
+can include credentials. Keep them private. An invalid config or failed candidate handshake stops installation before replacing
+the existing copy. Unexpected files in a directory due for replacement or removal stop the operation before registration changes. Review and save them
+elsewhere before retrying. The installer tries to restore the previous directory on a config replacement
+error. A crash or further disk errors can interrupt that recovery. Preserve any `.previous-*` directories
+under the installation parent until you verify the result. For a failed update, quit Desktop, inspect the installed copy and
 compare the current entry with the backup. Restore the previous trusted checkout and matching policy and
 rerun its installer. Restore only affected entries from backup if needed, preserving other client changes.
 An old server may reject newer policy keys. Keep state and audit files, and check running tmux jobs before
