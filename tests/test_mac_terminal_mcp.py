@@ -1634,6 +1634,20 @@ class SelfTestHasTeeth(Base):
             self.assertNotIn(f"(subpath {M.sbq(t)})", allow)
         self.assertIn("-selftest-", allow)
 
+    def test_required_probes_need_positive_evidence(self):
+        def no_output(profile, argv):
+            return 1, ""
+
+        state = {"checks": []}
+        with self.assertRaises(M.ProbeFailure):
+            M.probe_programs(no_output, "profile", state)
+        with patch.object(M, "via_tmux", return_value=(0, "CONNECTED", "", False)):
+            with self.assertRaises(M.ProbeFailure):
+                M.probe_network(no_output, "profile", False, state)
+        self.assertEqual(state["checks"], [])
+        M.probe_programs(lambda *_: (0, "osa-rc=126\nopen-rc=126"), "profile", state)
+        self.assertIn("open/osascript refused", state["checks"])
+
     def test_the_outside_probe_has_no_temp(self):
         work = os.path.join(self.tmp, "w")
         with_temp, bare = (
