@@ -201,6 +201,16 @@ best-effort masking. Keep secrets out of calls. A failed start record prevents t
 A failed completion or self-test write sends the phase, error type and errno to stderr when available.
 Check the actual result before repeating any action. These records can contain sensitive data and the account owner can modify them.
 
+**Reading local state.** A missing or empty audit file has no history. In the recent 4 MB, `status` reports
+`audit: partial` for invalid records and counts usable completions. `audit: unavailable` means the file could
+not be read. An absent tmux server or session is normal. Other discovery failures show as `sessions: unavailable`
+and block operations that depend on the lookup.
+
+Missing job metadata defaults to unsandboxed. A missing exit file can mean a job is still running.
+Permission fallbacks for file reads and writes through tmux are expected. Already removed temporary files
+need no cleanup. Check server stderr for unexpected metadata, exit, command output, build log or cleanup
+errors. These diagnostics omit paths and record contents. Output may be incomplete even with a known exit code.
+
 **The deny lists** in `policy.json`: `sudo`/`su`, `ssh`/`scp`/`sftp`/`ansible`, Keychain password reads, and the
 secret folders. A **speed bump**: it stops honest mistakes and obvious injections, in and out of the fence. The fence
 makes the folders real for fenced commands (a glob that gets past the text match still can't read them).
