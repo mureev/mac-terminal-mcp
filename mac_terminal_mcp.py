@@ -1533,8 +1533,8 @@ def capture(name: str, start: int, end: int | None = None) -> str:
 
 
 def tail_lines(name: str, lines: int) -> str:
-    text = capture(name, -int(lines)).rstrip("\n")
-    return "\n".join(text.split("\n")[-int(lines) :])
+    text = capture(name, -lines).rstrip("\n")
+    return "\n".join(text.split("\n")[-lines:])
 
 
 def baseline(name: str):
@@ -1618,7 +1618,7 @@ def t_session_start(a: dict) -> str:
     if command is not None:
         deny_check(command)
     wait_s = n_arg(a, "wait_s", 10 if command else 1, 0, 40)
-    lines = n_arg(a, "lines", 80, 1, 2000)
+    lines = a.get("lines", 80)
     until = until_arg(a)
     route = route_for(b_arg(a, "outside_sandbox", False), s_arg(a, "why", maxlen=300))
     record_output = b_arg(a, "record_output", False)
@@ -1639,7 +1639,7 @@ def t_session_send(a: dict) -> str:
         raise Refused(f"key must be one of {', '.join(KEYS)}")
     enter = b_arg(a, "enter", True)
     wait_s = n_arg(a, "wait_s", 3, 0, 40)
-    lines = n_arg(a, "lines", 80, 1, 2000)
+    lines = a.get("lines", 80)
     until = until_arg(a)
     if text is not None:
         deny_check(text)
@@ -1730,7 +1730,7 @@ def read_recording(name: str, cursor: str, wait_s: float, until) -> str:
 
 def t_session_read(a: dict) -> str:
     name = name_arg(a, must_exist=True)
-    lines = n_arg(a, "lines", 120, 1, 2000)
+    lines = a.get("lines", 120)
     wait_s = n_arg(a, "wait_s", 0, 0, 40)
     until = until_arg(a)
     cursor = s_arg(a, "cursor", maxlen=40)
@@ -2013,8 +2013,8 @@ def t_read_file(a: dict) -> str:
         if "\0" in text[:8192]:
             raise Refused(f"{path} looks binary (read_file reads text, .docx, .xlsx, .pptx and .pdf)")
     lines = file_lines(text)
-    offset = int(n_arg(a, "offset", 1, 1, 10**7))
-    limit = int(n_arg(a, "limit", 400, 1, 2000))
+    offset = a.get("offset", 1)
+    limit = a.get("limit", 400)
     if not lines and offset == 1:
         return f"{path}: empty file (0 lines)"
     if offset > len(lines):
@@ -2646,7 +2646,12 @@ TOOLS = {
         _o(
             {
                 "path": PATH,
-                "offset": {"type": "integer", "minimum": 1, "description": "first line to return (default 1)"},
+                "offset": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10**7,
+                    "description": "first line to return (default 1)",
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -2829,7 +2834,17 @@ def call(name: str, a, meta=None) -> str:
         raise Refused(audit_failure("start", e) + ". The audit log is not writable so nothing ran") from e
     result = "error"
     try:
-        out = fn(a)
+        # A session can act before it renders output. Validate line counts before dispatch.
+        args = a.copy()
+        for key, value in a.items():
+            spec = schema["properties"][key]
+            if spec["type"] == "integer":
+                if type(value) is not int and not (isinstance(value, float) and value.is_integer()):
+                    raise Refused(f"{key} must be an integer")
+                if not spec["minimum"] <= value <= spec["maximum"]:
+                    raise Refused(f"{key} must be between {spec['minimum']} and {spec['maximum']}")
+                args[key] = int(value)
+        out = fn(args)
         result = "ok"
         return out
     except Refused as e:
