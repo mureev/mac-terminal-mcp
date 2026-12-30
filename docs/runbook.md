@@ -194,7 +194,8 @@ remote access in general.
 **Local audit.** `~/.local/state/mac-terminal/audit.jsonl` contains client names and arguments with
 best-effort masking. Keep secrets out of calls. A failed start record prevents tool execution. End records
 (outcome, duration, route and for `run` exit and timeout) are best effort. See `status` for counts.
-These records can contain sensitive data and the account owner can modify them.
+A failed completion or self-test write sends the phase, error type and errno to stderr when available.
+Check the actual result before repeating any action. These records can contain sensitive data and the account owner can modify them.
 
 **The deny lists** in `policy.json`: `sudo`/`su`, `ssh`/`scp`/`sftp`/`ansible`, Keychain password reads, and the
 secret folders. A **speed bump**: it stops honest mistakes and obvious injections, in and out of the fence. The fence
