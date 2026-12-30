@@ -107,7 +107,7 @@ class Base(unittest.TestCase):
 
 class Protocol(Base):
     def test_invalid_requests_have_no_effects(self):
-        self.refused("write_file",path="file",content=[{"value":"private-marker"}])
+        self.refused("write_file", path="file", content=[{"value": "private-marker"}])
         self.assertNotIn("private-marker", Path(M.state_path("audit.jsonl")).read_text())
         for value in (False, [], 0, "", None):
             with patch.dict(M.TOOLS, {"keep_awake": (self.fail, *M.TOOLS["keep_awake"][1:])}):
