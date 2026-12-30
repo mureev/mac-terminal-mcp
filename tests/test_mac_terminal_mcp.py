@@ -2243,6 +2243,22 @@ class MacSandbox(Base):
         self.addCleanup(lambda: os.path.exists(p) and os.remove(p))
         return p
 
+    def test_missing_rename_result_is_not_a_denial(self):
+        real = M.via_tmux
+        attempted = []
+
+        def no_result(argv, *args, **kwargs):
+            if "/bin/mv" in argv and argv[-1].endswith("/dot-git"):
+                attempted.append(True)
+                return None, "", "", True
+            return real(argv, *args, **kwargs)
+
+        with patch.object(M, "via_tmux", side_effect=no_result):
+            status = M._selftest()
+        self.assertEqual(attempted, [True])
+        self.assertFalse(status["ok"])
+        self.assertIn("rename", status["reason"])
+
     def test_F1_desktop_demo(self):
         target = Path(self.proj) / ".envrc"
         calls = [
