@@ -2,10 +2,10 @@
 last_reviewed: 2026-12-30
 ---
 
-# Run Mac commands from Claude Desktop
+# Mac Terminal MCP
 
-Start a build in chat and attach to the same tmux session in Terminal, even after closing the chat.
-Mac Terminal MCP requires local MCP access.
+Run Mac commands from Claude Desktop via local MCP. Start a build in chat and reconnect in Terminal with tmux.
+[Agent instructions](AGENTS.md) · [Safety model](docs/runbook.md#safety-model)
 
 ![A paper ribbon connects a chat bubble to a terminal on a Mac](docs/chat-to-terminal.jpg)
 
