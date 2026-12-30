@@ -324,9 +324,13 @@ def load_json(path: str, default, *, required_if_present=False):
 
 def save_json(path: str, value) -> None:
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(value, f, indent=1, sort_keys=True)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        cleanup_file(tmp)
+        raise
 
 
 # -------------------------------------------------------------------------------------------------- audit --
@@ -2346,10 +2350,19 @@ def t_notify(a: dict) -> str:
 
 
 def _is_caffeinate(pid) -> bool:
-    if not pid:
+    if pid is None:
         return False
+    if type(pid) is not int or pid <= 0:
+        raise Refused("invalid caffeinate process id")
     r = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="], stdout=PIPE, stderr=DEVNULL)
-    return r.returncode == 0 and r.stdout.decode().strip().endswith("caffeinate")
+    return r.returncode == 0 and os.path.basename(r.stdout.decode().strip()) == "caffeinate"
+
+
+def stop_awake(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass  # The timer expired between inspection and release.
 
 
 def t_keep_awake(a: dict) -> str:
@@ -2364,9 +2377,9 @@ def t_keep_awake(a: dict) -> str:
         if cur.get("hours"):
             until = (until + " or " if until else "") + f"for {cur['hours']:g} h from {cur.get('started')}"
         return f"keeping the Mac awake (caffeinate -dims, pid {cur['pid']}) {until}".rstrip()
-    if alive:
-        os.kill(int(cur["pid"]), signal.SIGTERM)
     if mode == "off":
+        if alive:
+            stop_awake(cur["pid"])
         save_json(st, {})
         return "released: the Mac sleeps normally again" if alive else "was not keeping the Mac awake"
     exe = "/usr/bin/caffeinate"
@@ -2384,16 +2397,35 @@ def t_keep_awake(a: dict) -> str:
     elif not hours:
         hours = 4
         argv += ["-t", str(4 * 3600)]
-    p = subprocess.Popen(argv, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)
-    # Reap our child even if the client never asks for status again.
-    threading.Thread(target=p.wait, daemon=True).start()
-    save_json(st, {"pid": p.pid, "started": now_iso(), "hours": hours, "claude_pid": claude_pid})
+    # Keep the existing assertion until the replacement has a durable owner.
+    try:
+        child = subprocess.Popen(argv, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)
+    except OSError:
+        raise Refused("could not start caffeinate") from None
+    try:
+        try:
+            child.wait(timeout=0.15)
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=child.wait, daemon=True).start()
+        else:
+            raise Refused("caffeinate exited before activation")
+        save_json(st, {"pid": child.pid, "started": now_iso(), "hours": hours, "claude_pid": claude_pid})
+    except (OSError, RuntimeError):
+        child.terminate()
+        child.wait()
+        raise Refused("could not register caffeinate") from None
+    warning = ""
+    if alive and cur["pid"] != child.pid:
+        try:
+            stop_awake(cur["pid"])
+        except OSError:
+            warning = " Could not stop the previous caffeinate process. Check Activity Monitor."
     until = "until Claude desktop quits" if claude_pid else ""
     if hours:
         until = (until + " or " if until else "") + f"for {hours:g} h"
     return (
-        f"keeping the Mac awake {until} (caffeinate -dims, pid {p.pid}). With the lid closed a MacBook still "
-        "sleeps unless it is on power with an external display."
+        f"keeping the Mac awake {until} (caffeinate -dims, pid {child.pid}). With the lid closed a MacBook still "
+        "sleeps unless it is on power with an external display." + warning
     )
 
 

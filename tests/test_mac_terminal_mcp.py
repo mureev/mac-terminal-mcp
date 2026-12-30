@@ -107,7 +107,7 @@ class Base(unittest.TestCase):
 
 class Protocol(Base):
     def test_invalid_requests_have_no_effects(self):
-        self.refused("write_file",path="file",content=[{"value":"private-marker"}])
+        self.refused("write_file", path="file", content=[{"value": "private-marker"}])
         self.assertNotIn("private-marker", Path(M.state_path("audit.jsonl")).read_text())
         for value in (False, [], 0, "", None):
             with patch.dict(M.TOOLS, {"keep_awake": (self.fail, *M.TOOLS["keep_awake"][1:])}):
@@ -855,11 +855,53 @@ class NoRemoteHosts(Base):
 
 @unittest.skipUnless(ON_MAC, "macOS only")
 class MacOnly(Base):
+    def test_F5_early_exit_preserves_previous_helper(self):
+        M.policy()
+        state = Path(M.state_path("caffeinate.json"))
+        state.write_text('{"pid":123}')
+        child = subprocess.Popen(["/usr/bin/false"])
+        with (
+            patch.object(M, "_is_caffeinate", return_value=True),
+            patch.object(os, "kill") as stop,
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"")),
+            patch.object(subprocess, "Popen", return_value=child),
+        ):
+            self.assertIn("exited", self.refused("keep_awake"))
+            stop.assert_not_called()
+        self.assertEqual(state.read_text(), '{"pid":123}')
+
+    def test_F5_replacement_failure_preserves_previous_helper(self):
+        M.policy()
+        state = Path(M.state_path("caffeinate.json"))
+        state.write_text('{"pid":123}')
+        with (
+            patch.object(M, "_is_caffeinate", return_value=True),
+            patch.object(os, "kill") as stop,
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"")),
+            patch.object(subprocess, "Popen") as start,
+        ):
+            start.side_effect = PermissionError(13, "private")
+            self.assertNotIn("private", self.refused("keep_awake"))
+            start.side_effect = None
+            start.return_value.wait.side_effect = [subprocess.TimeoutExpired("caffeinate", 0.15), 0, 0]
+            start.return_value.pid = 456
+            with patch.object(os, "replace", side_effect=PermissionError(13, "private")):
+                self.assertNotIn("private", self.refused("keep_awake"))
+            start.return_value.terminate.assert_called_once()
+            stop.assert_not_called()
+            self.assertEqual(state.read_text(), '{"pid":123}')
+            self.assertFalse(list(state.parent.glob(".tmp-*")))
+            start.return_value.wait.side_effect = [subprocess.TimeoutExpired("caffeinate", 0.15), 0]
+            self.ok("keep_awake")
+            stop.assert_called_once_with(123, M.signal.SIGTERM)
+            self.assertEqual(json.loads(state.read_text())["pid"], 456)
+
     def test_keep_awake_only_follows_this_users_app(self):
         with (
             patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"456\n")) as lookup,
             patch.object(M.subprocess, "Popen") as start,
         ):
+            start.return_value.wait.side_effect = [subprocess.TimeoutExpired("caffeinate", 0.15), 0]
             start.return_value.pid = 123
             self.ok("keep_awake", mode="on")
             self.assertEqual(lookup.call_args.args[0], ["/usr/bin/pgrep", "-u", str(os.geteuid()), "-x", "Claude"])
@@ -872,7 +914,13 @@ class MacOnly(Base):
             patch.object(M.subprocess, "Popen") as start,
         ):
             start.return_value.pid = 123
-            start.return_value.wait.side_effect = waited.set
+
+            def wait(timeout=None):
+                if timeout is not None:
+                    raise subprocess.TimeoutExpired("caffeinate", timeout)
+                waited.set()
+
+            start.return_value.wait.side_effect = wait
             self.ok("keep_awake", mode="on", hours=1)
             self.assertTrue(waited.wait(2))
 
