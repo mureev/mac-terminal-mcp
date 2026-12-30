@@ -1,8 +1,8 @@
 #!/bin/bash
 # Installs Mac Terminal MCP ("mac-terminal") in the Claude desktop app: a sandboxed terminal for Claude on this Mac.
-# It reaches no remote host (ssh, scp, ansible are denied). No dialogs (v0.7): every shell command runs in the fence,
-# a macOS sandbox that protects credentials and the files that run later; outside_sandbox (with a why) is the logged
-# exception. Upgrading from Mac Ops (0.6 and before, "mac-ops"): the install replaces its entry and its installed copy,
+# The default sandbox restricts selected paths and programs. Network access is on. The caller can request
+# unsandboxed execution with a reason. The server adds no approval prompt. Upgrading from Mac Ops
+# (0.6 and before, "mac-ops"): the install replaces its entry and installed copy
 # and leaves its state folder (the old audit log) where it is.
 #
 #   bash install.sh                install, or update to what this folder holds now (review `git diff` first)
@@ -19,11 +19,11 @@
 #
 # What it does, in order:
 #   1. Checks /usr/bin/python3 (3.9 or newer), tmux (brew install tmux) and policy.json.
-#   2. Runs the tests (tmux sessions on a test socket, temporary folders; nothing outside them is touched).
+#   2. Runs the tests (tmux sessions on a test socket, temporary folders and scratch probes).
 #   3. Quits Claude while its config is edited, so the app can't write an older copy back. Reopens it at the end.
 #   4. Installs the read-only copy (policy.json gets tmux's full path), checks it answers the MCP handshake, and
-#      runs the sandbox self-test (if it fails, shell commands are refused, or run unsandboxed if the policy's
-#      sandbox_fail says so; the file tools keep working).
+#      runs the sandbox self-test (if it fails, ordinary new shell requests are refused, or run unsandboxed if the policy's
+#      sandbox_fail says so; text file tools keep working).
 #   5. Backs up claude_desktop_config.json to ~/.config/claude-mcp/backups/, then adds or replaces ONLY the
 #      mac-terminal entry (and removes an old mac-ops one). Every other entry is kept; the result is parsed back
 #      before it replaces the file.
@@ -257,10 +257,12 @@ ok "Installed; the server answers with $(cat "$INST/.handshake") tools"; rm -f "
 SANDBOX_FAIL="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("sandbox_fail", "refuse"))' "$INST/policy.json")"
 if ST="$(env "${ENV_PREFIX}_POLICY=$INST/policy.json" "$PY" -I -B "$INST/$SERVER_PY" --selftest 2>&1)"; then
   ok "The fence (macOS sandbox) works here. $ST"
+elif [ "$ST" = "Sandbox unverified (self-test disabled)" ]; then
+  warn "$ST. Enable sandbox_selftest before relying on the fence."
 elif [ "$SANDBOX_FAIL" = unsandboxed ]; then
   warn "The sandbox self-test failed: $ST. Shell commands will run UNSANDBOXED (policy sandbox_fail: unsandboxed)."
 else
-  warn "The sandbox self-test failed: $ST. Shell commands will be refused until it passes (policy sandbox_fail: refuse); the file tools work. Claude can show why with status."
+  warn "The sandbox self-test failed: $ST. Ordinary shell commands will be refused until it passes (policy sandbox_fail: refuse); the file tools work. Claude can show why with status."
 fi
 
 say "Adding the server to the Claude desktop config"
@@ -281,10 +283,9 @@ if [ -n "$TMUX_BIN" ] && "$TMUX_BIN" -L "$OLD_SOCKET" ls >/dev/null 2>&1; then
 fi
 
 say "Done"
-echo "  No dialogs. Shell commands run in the fence (a macOS sandbox): they can't read ~/.ssh, ~/.aws or the Keychain,"
-echo "  can't write outside your home folder, and can't change shell rc files, LaunchAgents, .git hooks or Claude's"
-echo "  config. What the fence blocks, Claude can rerun with outside_sandbox and a why: logged, never silent."
-echo "  Claude can show the state with status."
+echo "  No server prompts. Check status for the current sandbox policy and optional guards."
+echo "  Defaults allow network access and edits to your work. The caller can request an unsandboxed"
+echo "  shell with a logged reason, independently of the self-test. The server does not verify consent."
 echo "  Watch Claude's sessions: tmux -L $SOCKET ls    then    tmux -L $SOCKET attach -t <name>   (detach: Ctrl-b d)"
 echo "  Audit log: $STATE/audit.jsonl"
 [ "${REOPEN:-0}" = 1 ] || echo "  Restart Claude (Cmd+Q, then open it) to load the server."

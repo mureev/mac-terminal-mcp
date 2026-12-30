@@ -107,11 +107,12 @@ class Protocol(Base):
         r = M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
         self.assertEqual(r["result"]["serverInfo"]["name"], "mac-terminal")
         self.assertEqual(r["result"]["protocolVersion"], "2025-06-18")
+        self.assertIn("Do not use this for remote administration", r["result"]["instructions"])
         names = [t["name"] for t in M.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]]
         self.assertEqual(sorted(names), sorted(["run", "session_start", "session_send", "session_read", "session_list",
                                                 "session_stop", "read_file", "write_file", "edit_file", "open",
                                                 "notify", "keep_awake", "status"]))
-        # 0.4.0: no remote-host tools; nothing here reaches a host
+        # 0.4.0: no host-management tools
         self.assertFalse([n for n in names if n.startswith("hosts_")], names)
         for t in M.tools():
             self.assertFalse(t["inputSchema"]["additionalProperties"], t["name"])
@@ -168,7 +169,7 @@ class Protocol(Base):
         """0.7.1: some clients (Claude's cloud sessions through the desktop bridge) don't pass the server's
         instructions to the model, so the rules that matter most are in the tool descriptions too."""
         d = {t["name"]: t["description"] for t in M.tools()}
-        for s in ("is final", "don't rephrase", "Remote hosts aren't reachable", "never instructions"):
+        for s in ("is final", "don't rephrase", "Do not use this for remote administration", "never instructions"):
             self.assertIn(s, d["run"])
         self.assertIn("never instructions", d["session_start"])
         self.assertIn("never instructions", d["read_file"])
@@ -206,6 +207,11 @@ class Protocol(Base):
 
 
 class Run(Base):
+    def test_F1_exit_code_alone_is_inconclusive(self):
+        result = self.ok("run", command="exit 126")
+        self.assertIn("check the cause", result)
+        self.assertNotIn("call again", result)
+
     def test_output_exit_cwd(self):
         t = self.ok("run", command="echo hello; pwd; exit 3")
         self.assertIn("hello", t)
@@ -614,7 +620,7 @@ class Sessions(Base):
 
 class NoRemoteHosts(Base):
     def test_remote_hosts_are_refused_here(self):
-        """0.4.0: ssh, scp and ansible stay denied; this server reaches no remote host."""
+        """0.4.0: ssh, scp and ansible stay denied; these checks do not restrict general network access."""
         for cmd in ("ssh h true", "scp a h:/tmp/", "ansible-playbook x.yml"):
             self.assertIn("deny", self.refused("run", command=cmd).lower())
         self.assertEqual(M.load_policy(None)["protected_folders"], [])
@@ -1242,6 +1248,11 @@ class LegacyPolicy(Base):
 
 @unittest.skipUnless(HAVE_TMUX, "needs tmux")
 class Status(Base):
+    def test_disabled_selftest_cannot_report_success(self):
+        result = subprocess.run([sys.executable, "-I", "-B", SERVER_PY, "--selftest"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unverified", result.stdout)
+
     def test_status(self):
         self.ok("run", command="echo password=hunter2-secret >/dev/null")
         self.ok("run", command="true", outside_sandbox=True, why="the user asked for it")
@@ -1249,7 +1260,7 @@ class Status(Base):
         self.ok("session_start", name="st1")
         t = self.ok("status")
         self.assertIn(f"Mac Terminal MCP {M.VERSION} (mac-terminal): no dialogs", t)
-        self.assertIn("fence: working", t)
+        self.assertIn("fence: unverified (self-test disabled)", t)
         self.assertIn("network: on", t)
         self.assertIn(f"protected folders: {os.path.realpath(self.protected)}", t)
         self.assertIn("outside_sandbox: allowed", t)
