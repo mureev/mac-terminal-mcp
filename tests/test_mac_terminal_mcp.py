@@ -110,7 +110,7 @@ class Protocol(Base):
         self.refused("write_file", path="file", content=[{"value": "private-marker"}])
         self.assertNotIn("private-marker", Path(M.state_path("audit.jsonl")).read_text())
         for value in (False, [], 0, "", None):
-            with patch.dict(M.TOOLS, {"keep_awake": (self.fail, *M.TOOLS["keep_awake"][1:])}):
+            with patch.dict(M.TOOLS, {"keep_awake": M.TOOLS["keep_awake"]._replace(handler=self.fail)}):
                 message = {"name": "keep_awake", "arguments": value}
                 result = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": message})["result"]
                 self.assertIn("arguments must be an object", result["content"][0]["text"])
@@ -128,7 +128,7 @@ class Protocol(Base):
             ("session_start", {"name": "bad!"}),
             ("keep_awake", {"mode": "bad"}),
         ):
-            with patch.dict(M.TOOLS, {tool: (self.fail, *M.TOOLS[tool][1:])}):
+            with patch.dict(M.TOOLS, {tool: M.TOOLS[tool]._replace(handler=self.fail)}):
                 self.refused(tool, **args)
 
     def test_integer_fields_refuse_before_dispatch(self):
@@ -153,7 +153,7 @@ class Protocol(Base):
                 return "called"
 
             required = {"path": "example"} if tool == "read_file" else {"name": "example"}
-            with patch.dict(M.TOOLS, {tool: (handler, *M.TOOLS[tool][1:])}):
+            with patch.dict(M.TOOLS, {tool: M.TOOLS[tool]._replace(handler=handler)}):
                 for invalid in (1.5, True, "2", None, 0, maximum + 1):
                     with self.subTest(tool=tool, field=field, value=invalid):
                         self.assertIn(field, self.refused(tool, **required, **{field: invalid}))
