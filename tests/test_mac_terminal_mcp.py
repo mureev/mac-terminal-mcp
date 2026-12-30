@@ -337,6 +337,8 @@ class Protocol(Base):
             self.ok("run", command="echo ok", timeout_s=32.25)
             self.assertEqual(execute.call_args.args[2], 32.25)
             self.assertIn("configured limit", self.refused("run", command="echo bad", timeout_s=32.75))
+            self.set_policy(run_timeout_max_s=29.5)
+            self.assertIn("configured limit", self.refused("run", command="echo bad"))
             execute.assert_called_once()
 
     def test_default_policy_matches_distribution(self):
