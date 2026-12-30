@@ -23,10 +23,10 @@
 #   1. Checks /usr/bin/python3 (3.9 or newer), tmux (brew install tmux) and policy.json.
 #   2. Runs the tests (tmux sessions on a test socket, temporary folders and scratch probes).
 #   3. Quits Claude while its config is edited, so the app can't write an older copy back. Reopens it at the end.
-#   4. Installs the read-only copy (policy.json gets tmux's full path), checks it answers the MCP handshake, and
+#   4. Stages the read-only copy (policy.json gets tmux's full path), checks it answers the MCP handshake, and
 #      runs the sandbox self-test (if it fails, ordinary new shell requests are refused, or run unsandboxed if the policy's
 #      sandbox_fail says so; text file tools keep working).
-#   5. Backs up claude_desktop_config.json to ~/.config/claude-mcp/backups/, then adds or replaces ONLY the
+#   5. Backs up claude_desktop_config.json to ~/.config/claude-mcp/backups/, then publishes the copy and adds or replaces ONLY the
 #      mac-terminal entry (and removes an old mac-ops one). Every other entry is kept; the result is parsed back
 #      before it replaces the file.
 #   6. Removes an old Mac Ops copy at ~/.config/claude-mcp/mac-ops/ (that folder only).
@@ -81,6 +81,12 @@ PROTECTED="$(pol protected_folders "")"; PROTECTED="${PROTECTED:-none}"
 STATE="$(pol state_dir "~/.local/state/$NAME")"
 SOCKET="$(pol tmux_socket "$NAME")"
 
+STAGE=""; BK=""; REOPEN=0
+finish() {
+  if [ -n "$STAGE" ]; then rm -rf "$STAGE"; fi
+  if [ "${REOPEN:-0}" = 1 ]; then open -a Claude >/dev/null 2>&1 && printf "  Claude reopened\n"; fi
+}
+trap finish EXIT
 claude_running() { [ -z "${SKIP_APP_CONTROL:-}" ] && pgrep -u "$EUID" -x Claude >/dev/null 2>&1; }
 quit_claude() {
   claude_running || return 0
@@ -94,49 +100,145 @@ quit_claude() {
   claude_running && die "Claude didn't quit. Quit it with Cmd+Q and run this again."
   ok "Claude closed"
   REOPEN=1
-  trap 'open -a Claude >/dev/null 2>&1 && printf "  Claude reopened\n"' EXIT
 }
 backup_cfg() {
   mkdir -p "$DEST/backups"; chmod 700 "$DEST" "$DEST/backups"
   if [ -f "$CFG" ]; then
-    BK="$DEST/backups/claude_desktop_config.$(date +%Y%m%d-%H%M%S).json"
-    cp -p "$CFG" "$BK"; chmod 600 "$BK"
+    BK="$("$PY" -I -c 'import sys,tempfile
+print(tempfile.mkstemp(dir=sys.argv[1], prefix=sys.argv[2], suffix=".json")[1])' \
+      "$DEST/backups" "claude_desktop_config.$(date +%Y%m%d-%H%M%S).")"
+    cp "$CFG" "$BK"; chmod 600 "$BK"
     ok "Backed up the Claude config to $BK"
   fi
 }
-# edit_cfg set|remove NAME: changes ONLY that entry; the file is replaced only after it parses back
+# One definition of the Desktop entry for both installation and inspection.
 edit_cfg() {
-  CFG="$CFG" NAME="$2" ACTION="$1" INST="$INST" SERVER_PY="$SERVER_PY" ENV_PREFIX="$ENV_PREFIX" "$PY" -I - <<'PY'
-import json, os, tempfile
-p, name, action, inst = os.environ["CFG"], os.environ["NAME"], os.environ["ACTION"], os.environ["INST"]
+  CFG="$CFG" NAME="$2" ACTION="$1" INST="$INST" SERVER_PY="$SERVER_PY" ENV_PREFIX="$ENV_PREFIX" \
+  KEEP_COPY="$KEEP_COPY" OLD_NAME="$OLD_NAME" STAGE="$STAGE" BACKUP="${BK:-}" POLICY_SRC="$POLICY_SRC" TMUX_BIN="$TMUX_BIN" "$PY" -I - <<'PY'
+import json, os, shutil, tempfile
+from pathlib import Path
+
+env = os.environ
+p, inst = Path(env["CFG"]), Path(env["INST"])
+name, action, old = env["NAME"], env["ACTION"], env["OLD_NAME"]
+entry = {"command": "/usr/bin/python3", "args": ["-I", "-B", str(inst / env["SERVER_PY"])],
+         "env": {f"{env['ENV_PREFIX']}_POLICY": str(inst / "policy.json")}}
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise SystemExit("Duplicate JSON keys in Claude config. Resolve them before installing.")
+    return result
+
+
 try:
-    with open(p) as f:
-        cfg = json.load(f)
-except FileNotFoundError:
-    cfg = {}
-except json.JSONDecodeError as e:
-    raise SystemExit(f"  The Claude config isn't valid JSON ({e}); not touching it.")
-servers = cfg.setdefault("mcpServers", {})
-before = sorted(servers)
+    raw = p.read_bytes() if p.exists() else None
+    cfg = json.loads(raw, object_pairs_hook=unique) if raw is not None else {}
+    json.dumps(cfg, allow_nan=False)
+except (ValueError, OSError):
+    raise SystemExit("Cannot read the Claude config as JSON. Check the file and permissions.")
+if not isinstance(cfg, dict) or not isinstance(cfg.setdefault("mcpServers", {}), dict):
+    raise SystemExit("Claude config and mcpServers must be JSON objects.")
+servers = cfg["mcpServers"]
+if action == "validate":
+    raise SystemExit(0)
+
+if action in ("stage", "check"):
+    expected = json.loads(Path(env["POLICY_SRC"]).read_bytes())
+    if env["TMUX_BIN"]:
+        expected["tmux"] = env["TMUX_BIN"]
+    if action == "stage":
+        (Path(env["STAGE"]) / "policy.json.tmp").write_text(json.dumps(expected, indent=2) + "\n")
+        raise SystemExit(0)
+    if name not in servers:
+        print(f"  ! No {name} entry: run this script without --check")
+    elif servers[name] != entry:
+        print(f"  ! {name} entry differs: check command, args and env")
+    else:
+        print(f"  ✓ {name} entry present")
+    if inst.is_dir():
+        try:
+            actual = json.loads((inst / "policy.json").read_bytes())
+        except (ValueError, OSError):
+            raise SystemExit("Missing or unreadable installed policy.json.")
+        if json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True):
+            print("  ✓ Installed policy matches")
+        else:
+            print("  ! Installed policy differs: review before updating")
+    raise SystemExit(0)
+
+
+def check_directory(directory, server):
+    if not directory.exists() and not directory.is_symlink():
+        return
+    managed = {server, "policy.json", "INSTALLED"}
+    if directory.is_symlink() or not directory.is_dir() or any(
+        f.name not in managed or f.is_symlink() or not f.is_file() for f in directory.iterdir()
+    ):
+        raise SystemExit(f"Unexpected contents in {directory}. Review before changing the installation.")
+
+
+def publish(tmp):
+    # Keep the previous directory outside the shell's disposable stage until the config commits.
+    previous = None
+    if inst.exists():
+        previous = Path(tempfile.mkdtemp(dir=inst.parent, prefix=".previous-"))
+        try:
+            os.replace(inst, previous)
+        except OSError:
+            previous.rmdir()
+            raise
+    candidate = Path(env["STAGE"])
+    try:
+        os.replace(candidate, inst)
+        try:
+            os.replace(tmp, p)
+        except OSError:
+            os.replace(inst, candidate)
+            raise
+    except OSError:
+        if previous:
+            os.replace(previous, inst)
+        raise
+    if previous:
+        try:
+            shutil.rmtree(previous)
+        except OSError as exc:
+            print(f"  ! Installed, but could not clean up {previous}: {exc.strerror}")
+
+
 if action == "set":
-    entry = {"command": "/usr/bin/python3", "args": ["-I", "-B", f"{inst}/{os.environ['SERVER_PY']}"],
-             "env": {f"{os.environ['ENV_PREFIX']}_POLICY": f"{inst}/policy.json"}}
+    check_directory(inst, env["SERVER_PY"])
+    check_directory(inst.parent / old, "mac_ops_server.py")
     what = "unchanged" if servers.get(name) == entry else ("replaced" if name in servers else "added")
     servers[name] = entry
+    migrated = old in servers
+    servers.pop(old, None)
 else:
-    what = "removed" if servers.pop(name, None) is not None else "was not there"
-os.makedirs(os.path.dirname(p), exist_ok=True)
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".cfg-")
-with os.fdopen(fd, "w") as f:
-    json.dump(cfg, f, indent=2)
-    f.write("\n")
-json.load(open(tmp))
-os.replace(tmp, p)
-after = sorted(json.load(open(p))["mcpServers"])
-lost = set(before) - set(after) - {name}
-if lost:
-    raise SystemExit(f"  Lost entries {sorted(lost)}?! Restore the backup.")
-print(f"  \033[32m✓\033[0m {name} entry {what}; servers now: {', '.join(after)}")
+    if env["KEEP_COPY"] != "1":
+        check_directory(inst, env["SERVER_PY"])
+    what = "removed" if name in servers else "was not there"
+    servers.pop(name, None)
+if raw != (Path(env["BACKUP"]).read_bytes() if env["BACKUP"] else None):
+    raise SystemExit("Claude config changed since backup. Retry after closing Claude.")
+p.parent.mkdir(parents=True, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".cfg-")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2, allow_nan=False)
+        f.write("\n")
+    if json.loads(Path(tmp).read_bytes()) != cfg:
+        raise SystemExit("Could not verify the new Claude config.")
+    if action == "set":
+        publish(tmp)
+    else:
+        os.replace(tmp, p)
+finally:
+    Path(tmp).unlink(missing_ok=True)
+print(f"  ✓ {name} entry {what}")
+if action == "set" and migrated:
+    print(f'  ✓ the old "{old}" entry is gone')
 PY
 }
 has_entry() {  # has_entry NAME: is there such an entry in the Claude config?
@@ -174,22 +276,7 @@ if [ "$MODE" = check ]; then
     [ -f "$INST/INSTALLED" ] && ok "installed from: $(cat "$INST/INSTALLED")"
   fi
   say "Claude config"
-  CFG="$CFG" NAME="$NAME" INST="$INST" SERVER_PY="$SERVER_PY" "$PY" -I - <<'PY'
-import json, os
-try:
-    servers = json.load(open(os.environ["CFG"])).get("mcpServers", {})
-except FileNotFoundError:
-    servers = {}
-n = os.environ["NAME"]
-e = servers.get(n)
-if not e:
-    print(f"  \033[33m!\033[0m No {n} entry: run this script without --check")
-elif f"{os.environ['INST']}/{os.environ['SERVER_PY']}" in e.get("args", []):
-    print(f"  \033[32m✓\033[0m {n} entry present: {e.get('command')} {' '.join(e.get('args', []))}")
-else:
-    print(f"  \033[33m!\033[0m {n} runs something else: {e.get('command')} {e.get('args')}")
-print("    servers in config:", ", ".join(sorted(servers)) or "none")
-PY
+  edit_cfg check "$NAME"
   say "State ($STATE)"
   [ -f "$STATE/audit.jsonl" ] && ok "Audit log: $STATE/audit.jsonl ($(wc -l < "$STATE/audit.jsonl" | tr -d ' ') lines)" || ok "Audit log: created on first use"
   CPID="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pid",""))' "$STATE/caffeinate.json" 2>/dev/null || true)"
@@ -217,8 +304,8 @@ if [ "$MODE" = remove ]; then
     if [ "$KEEP_COPY" = 1 ]; then
       ok "Kept $INST for other clients"
     else
-      chmod -R u+w "$INST"
-      rm -rf "$INST"
+      rm -f "$INST/$SERVER_PY" "$INST/policy.json" "$INST/INSTALLED"
+      rmdir "$INST"
       ok "Removed $INST"
     fi
   fi
@@ -229,6 +316,7 @@ fi
 
 # ------------------------------------------------------------------ install --
 say "Checks"
+edit_cfg validate "$NAME"
 ok "Python: $PY ($("$PY" -I -c 'import platform; print(platform.python_version())'))"
 [ -n "$TMUX_BIN" ] && ok "tmux: $TMUX_BIN" || warn "No tmux: the session tools will refuse until you brew install tmux"
 
@@ -245,34 +333,26 @@ if [ "$TESTS" = 1 ]; then
 fi
 
 quit_claude
-
-say "Installing the read-only copy to $INST"
-mkdir -p "$INST"; chmod 700 "$DEST" "$INST"
-[ -f "$INST/$SERVER_PY" ] && chmod u+w "$INST"/* 2>/dev/null || true
-install -m 444 "$HERE/$SERVER_PY" "$INST/$SERVER_PY"
-TMUX_BIN="$TMUX_BIN" "$PY" -I - "$POLICY_SRC" "$INST/policy.json.tmp" <<'PY'
-import json, os, sys
-pol = json.load(open(sys.argv[1]))
-if os.environ.get("TMUX_BIN"):
-    pol["tmux"] = os.environ["TMUX_BIN"]
-with open(sys.argv[2], "w") as f:
-    json.dump(pol, f, indent=2)
-    f.write("\n")
-PY
-install -m 444 "$INST/policy.json.tmp" "$INST/policy.json" && rm -f "$INST/policy.json.tmp"
+edit_cfg validate "$NAME"
+say "Checking the candidate for $INST"
+mkdir -p "$DEST"; chmod 700 "$DEST"
+STAGE="$(mktemp -d "$DEST/.candidate-XXXXXXXX")"
+install -m 444 "$HERE/$SERVER_PY" "$STAGE/$SERVER_PY"
+edit_cfg stage "$NAME"
+install -m 444 "$STAGE/policy.json.tmp" "$STAGE/policy.json"; rm -f "$STAGE/policy.json.tmp"
 GITSHA="$(GIT_OPTIONAL_LOCKS=0 git -C "$HERE" rev-parse --short=12 HEAD 2>/dev/null || echo 'no-git')"
 DIRTY=clean; [ -n "$(GIT_OPTIONAL_LOCKS=0 git -C "$HERE" status --porcelain -- "$SERVER_PY" policy.json 2>/dev/null)" ] && DIRTY=dirty
 printf 'commit %s %s %s sha256:%s at %s\n' "$GITSHA" "$DIRTY" "$SERVER_PY" \
-  "$(shasum -a 256 "$HERE/$SERVER_PY" | cut -c1-12)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$INST/INSTALLED.tmp"
-install -m 444 "$INST/INSTALLED.tmp" "$INST/INSTALLED" && rm -f "$INST/INSTALLED.tmp"
+  "$(shasum -a 256 "$STAGE/$SERVER_PY" | cut -c1-12)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/INSTALLED.tmp"
+install -m 444 "$STAGE/INSTALLED.tmp" "$STAGE/INSTALLED"; rm -f "$STAGE/INSTALLED.tmp"
 [ "$DIRTY" = dirty ] && warn "Installed from uncommitted files (git status): commit them so the history shows what runs"
 printf '%s\n%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | env "${ENV_PREFIX}_POLICY=$INST/policy.json" "$PY" -I -B "$INST/$SERVER_PY" \
+  | env "${ENV_PREFIX}_POLICY=$STAGE/policy.json" "$PY" -I -B "$STAGE/$SERVER_PY" 2>"$STAGE/.server-errors" \
   | NAME="$NAME" "$PY" -I -c 'import json,os,sys; r=[json.loads(x) for x in sys.stdin]; assert r[0]["result"]["serverInfo"]["name"]==os.environ["NAME"]; print(len(r[1]["result"]["tools"]))' \
-  > "$INST/.handshake" 2>&1 || die "The installed server did not answer the MCP handshake."
-ok "Installed; the server answers with $(cat "$INST/.handshake") tools"; rm -f "$INST/.handshake"
-SANDBOX_FAIL="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("sandbox_fail", "refuse"))' "$INST/policy.json")"
-if ST="$(env "${ENV_PREFIX}_POLICY=$INST/policy.json" "$PY" -I -B "$INST/$SERVER_PY" --selftest 2>&1)"; then
+  > "$STAGE/.handshake" 2>&1 || die "Candidate failed the MCP handshake. Check the server and policy."
+ok "Candidate; the server answers with $(cat "$STAGE/.handshake") tools"; rm -f "$STAGE/.handshake" "$STAGE/.server-errors"
+SANDBOX_FAIL="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("sandbox_fail", "refuse"))' "$STAGE/policy.json")"
+if ST="$(env "${ENV_PREFIX}_POLICY=$STAGE/policy.json" "$PY" -I -B "$STAGE/$SERVER_PY" --selftest 2>&1)"; then
   ok "The fence (macOS sandbox) works here. $ST"
 elif [ "$ST" = "Sandbox unverified (self-test disabled)" ]; then
   warn "$ST. Enable sandbox_selftest before relying on the fence."
@@ -285,12 +365,11 @@ fi
 say "Adding the server to the Claude desktop config"
 backup_cfg
 edit_cfg set "$NAME"
-if has_entry "$OLD_NAME"; then
-  edit_cfg remove "$OLD_NAME"
-  ok "($TITLE replaces $OLD_TITLE: the old \"$OLD_NAME\" entry is gone)"
-fi
+STAGE=""
 if [ -d "$OLD_INST" ] && [ "$(basename "$OLD_INST")" = "$OLD_NAME" ]; then          # that folder only
-  chmod -R u+w "$OLD_INST" && rm -rf "$OLD_INST" && ok "Removed the old $OLD_TITLE copy at $OLD_INST"
+  rm -f "$OLD_INST/mac_ops_server.py" "$OLD_INST/policy.json" "$OLD_INST/INSTALLED"
+  rmdir "$OLD_INST"
+  ok "Removed the old $OLD_TITLE copy at $OLD_INST"
 fi
 if [ -d "$OLD_STATE" ]; then
   ok "Kept the old $OLD_TITLE state folder, with its audit log: $OLD_STATE (delete it when you no longer need it)"
