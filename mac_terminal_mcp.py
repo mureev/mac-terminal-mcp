@@ -259,6 +259,9 @@ def validate_policy_fields(values: dict) -> None:
                 raise SystemExit(f"policy {key} needs a program")
         elif isinstance(default, str) and not isinstance(value, str):
             raise SystemExit(f"policy {key} must be a string")
+        elif key == "run_timeout_max_s":
+            if type(value) not in (int, float) or not 1 <= value < float("inf"):
+                raise SystemExit("policy run_timeout_max_s must be a finite number of at least one second")
         elif type(default) is int and (type(value) is not int or value < 1):
             raise SystemExit(f"policy {key} must be a positive integer")
         elif type(default) is bool and type(value) is not bool:

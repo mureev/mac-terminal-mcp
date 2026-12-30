@@ -327,6 +327,18 @@ class Protocol(Base):
             self.assertNotIn("private-value", result.stderr)
         self.assertTrue(M.load_policy(None)["network"])
 
+    def test_fractional_policy_timeout(self):
+        for invalid in (False, 0, -1, "5", float("inf"), float("nan")):
+            self.set_policy(run_timeout_max_s=invalid)
+            with self.assertRaises(SystemExit):
+                M.policy()
+        self.set_policy(run_timeout_max_s=32.5)
+        with patch.object(M, "via_tmux", return_value=(0, "ok", "", False)) as execute:
+            self.ok("run", command="echo ok", timeout_s=32.25)
+            self.assertEqual(execute.call_args.args[2], 32.25)
+            self.assertIn("configured limit", self.refused("run", command="echo bad", timeout_s=32.75))
+            execute.assert_called_once()
+
     def test_default_policy_matches_distribution(self):
         public = json.loads((Path(ROOT) / "policy.json").read_text())
         public.pop("_comment")
