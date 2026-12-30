@@ -1,37 +1,41 @@
----
-last_reviewed: 2026-12-30
----
+<!-- last_reviewed: 2026-12-30 -->
 
-<div align="center">
+# Mac Terminal MCP
 
-# Mac Terminal MCP for Claude Desktop
+Run Mac commands from Claude Desktop via local MCP. Start a build in chat and reconnect in Terminal with tmux.
+[Agent instructions](AGENTS.md) · [Safety model](docs/runbook.md#safety-model)
 
-**Run Mac tools from Claude Desktop and follow long jobs in tmux**
+![A paper ribbon connects a chat bubble to a terminal on a Mac](docs/chat-to-terminal.jpg)
 
-[![Release](https://img.shields.io/github/v/release/mureev/mac-terminal-mcp?label=release&color=238636)](https://github.com/mureev/mac-terminal-mcp/releases)
-![macOS](https://img.shields.io/badge/macOS-only-111111?logo=apple&logoColor=white)
-![Python](https://img.shields.io/badge/python-3.9%2B%20%C2%B7%20stdlib%20only-3776AB?logo=python&logoColor=white)
+## Try it without installing the server
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/mureev/mac-terminal-mcp)
-[![mureev/mac-terminal-mcp MCP server](https://glama.ai/mcp/servers/mureev/mac-terminal-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mureev/mac-terminal-mcp)
+On macOS with Python 3.9+ and tmux, [download the source](https://github.com/mureev/mac-terminal-mcp/archive/refs/heads/main.zip),
+unzip it and open the project folder in Terminal. Review the code before running it.
 
-</div>
+```sh
+/usr/bin/python3 -B \
+  -m unittest discover \
+  -s tests \
+  -k F1_desktop_demo -v
+```
+
+Look for **Ran 1 test** and **OK** with no skips. `OK (skipped=1)` means the check did not run.
+The test checks for `Darwin` and a refused `.envrc` write in a temporary directory.
+It does not test Claude Desktop or reconnecting to a running job.
+
+**Before connecting Claude**, decide whether you trust the client with your account.
+The server adds no approval dialog. By default commands can change or delete your work and send
+readable data over the network. The caller can request **an unsandboxed shell** with a reason,
+even on its first call. The reason is logged. The server does not verify consent or a previous
+sandbox refusal. Client permissions can still apply.
 
 ## Purpose
 
-Use the Mac's own command-line tools from a Desktop conversation that has access to local MCP.
-A build can continue in tmux while you close the conversation. You can attach to the same session in Terminal.
+Use your Mac’s command-line tools from a Desktop conversation. To check a long job after closing
+the chat, run `tmux -L mac-terminal ls` in Terminal and [attach by session name](docs/runbook.md#using-it)
+with the default socket. Check that you see the same job.
 
-**Before installing**, decide whether you trust the client with your account. The server adds no approval
-dialog. By default commands can change or delete your work and send readable data over the network.
-The caller can request **an unsandboxed shell** with a reason, even on its first call. The reason is logged.
-The server does not verify consent or a previous sandbox refusal. Client permissions can still apply.
-
-## Try it on a Mac
-
-> Which system ran this command? Run `/usr/bin/uname -s` with Mac Terminal. Then try
-> `write_file` on a new `.envrc` in the empty demo folder. Stop at the refusal.
+### What the test checks
 
 Here is what the server returned over MCP in a temporary home on macOS. Paths and timing are shortened.
 
@@ -44,18 +48,10 @@ write_file   refused: $DEMO/.envrc is protected …
              (policy protected_writes)
 ```
 
-The first call used the Mac kernel. The second stopped in Python before creating a file that a shell
-could load later. Replay both checks from a clean checkout in Terminal with tmux installed.
-Look for one passing test. A skip leaves the result unverified.
-
-```sh
-/usr/bin/python3 -B -m unittest discover -s tests -k F1_desktop_demo -v
-```
-
 ### Does your client need this?
 
 - **Desktop Chat** — check for `mac-terminal` in a new conversation after restarting.
-  Ask for `status`, then repeat the command above by tool name.
+  Ask for `status`, then ask Mac Terminal to run `/usr/bin/uname -s`.
 - **Cowork** — check again in a separate task. If you only need files in a connected folder,
   try [Cowork's built-in tools](https://support.claude.com/en/articles/10065433-install-claude-desktop) first.
   A workspace shell can report Linux. Check the tool used and the result independently.
@@ -117,5 +113,13 @@ and [which calls use the shell sandbox](docs/adr/0002-shell-trust.md).
 [Policy settings](docs/runbook.md#configuration) · [Agent instructions](AGENTS.md)
 
 ## License
+
+[![Release](https://img.shields.io/github/v/release/mureev/mac-terminal-mcp?label=release&color=238636)](https://github.com/mureev/mac-terminal-mcp/releases)
+![macOS](https://img.shields.io/badge/macOS-only-111111?logo=apple&logoColor=white)
+![Python](https://img.shields.io/badge/python-3.9%2B%20%C2%B7%20stdlib%20only-3776AB?logo=python&logoColor=white)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/mureev/mac-terminal-mcp)
+[![mureev/mac-terminal-mcp MCP server](https://glama.ai/mcp/servers/mureev/mac-terminal-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mureev/mac-terminal-mcp)
 
 [MIT](LICENSE).
