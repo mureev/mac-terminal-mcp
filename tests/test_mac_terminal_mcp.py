@@ -8,6 +8,7 @@ records the fence's profile and runs the command; the real sandbox is tested on 
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -264,6 +265,52 @@ class Run(Base):
 
 
 class Audit(Base):
+    def test_F2_start_failure_blocks_and_end_failure_preserves_result(self):
+        M.policy()
+        M.sandbox_status()
+        path = os.path.join(self.home, "example")
+        failure = OSError(28, "private detail")
+        with patch.object(M, "audit", side_effect=failure):
+            result = self.refused("write_file", path=path, content="once")
+        self.assertIn("nothing ran", result)
+        self.assertNotIn("private detail", result)
+        self.assertFalse(os.path.exists(path))
+
+        def fail_end(record):
+            if record["phase"] == "end":
+                raise failure
+
+        with patch.object(M, "audit", side_effect=fail_end), patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.ok("write_file", path=path, content="once", mode="append")
+            self.refused("write_file", path=path, content="twice")
+            self.assertEqual(Path(path).read_text(), "once")
+            self.assertEqual(errors.getvalue(), "audit end failed (OSError, errno 28)\n" * 2)
+            errors.close()
+            self.ok("write_file", path=path, content="!", mode="append")
+            self.assertEqual(Path(path).read_text(), "once!")
+
+    def test_missing_stderr_keeps_protocol_clean(self):
+        with patch("sys.stderr", None), patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertFalse(M.report_audit_failure("end", OSError(5, "private")))
+            self.assertEqual(output.getvalue(), "")
+
+    def test_selftest_audit_failure_preserves_status(self):
+        box = {"done": threading.Event()}
+        status = {"ok": True, "reason": "private", "extras": []}
+        with (
+            patch.object(M, "_selftest", return_value=status),
+            patch.object(M, "audit", side_effect=OSError(5, "private")),
+        ):
+            with (
+                patch("sys.stderr", new_callable=io.StringIO) as errors,
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                M._run_selftest(box)
+                self.assertEqual(errors.getvalue(), "audit selftest failed (OSError, errno 5)\n")
+                self.assertEqual(output.getvalue(), "")
+        self.assertTrue(box["done"].is_set())
+        self.assertEqual(box["status"], status)
+
     def test_client_and_shell_outcomes(self):
         with patch.dict(M.CLIENT), patch.object(M, "_session_names", return_value=[]):
             M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",

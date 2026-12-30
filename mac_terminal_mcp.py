@@ -284,6 +284,22 @@ def audit(rec: dict) -> None:
         os.chmod(path, 0o600)
 
 
+def audit_failure(phase: str, error: OSError) -> str:
+    # A filesystem exception can contain private paths. Only report the category.
+    return f"audit {phase} failed ({type(error).__name__}, errno {error.errno})"
+
+
+def report_audit_failure(phase: str, error: OSError) -> bool:
+    # A missing diagnostic channel must not turn a completed operation into a retry.
+    if sys.stderr is None:
+        return False
+    try:
+        print(audit_failure(phase, error), file=sys.stderr, flush=True)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def audit_args(name: str, a: dict) -> dict:
     out = {}
     for k, v in a.items():
@@ -882,8 +898,8 @@ def _run_selftest(box: dict) -> None:
     try:
         audit({"at": now_iso(), "id": "-", "tool": "-", "phase": "selftest", "ok": box["status"]["ok"],
                "reason": box["status"]["reason"][:300], "extras": box["status"]["extras"], "v": VERSION})
-    except OSError:
-        pass
+    except OSError as error:
+        report_audit_failure("selftest", error)
 
 
 def selftest_can_retry() -> bool:
@@ -2336,7 +2352,7 @@ def call(name: str, a, meta=None) -> str:
                **({"meta": sorted(str(k)[:40] for k in meta)[:12]} if isinstance(meta, dict) and meta else {}),
                **({"chat": CHAT["hint"]} if CHAT["hint"] else {})})
     except OSError as e:
-        raise Refused(f"the audit log is not writable ({e}); nothing ran")
+        raise Refused(audit_failure("start", e) + ". The audit log is not writable so nothing ran") from e
     result = "error"
     try:
         out = fn(a)
@@ -2351,8 +2367,8 @@ def call(name: str, a, meta=None) -> str:
                    "ms": int((time.monotonic() - t0) * 1000), "how": _CALL["how"], "client": client,
                    **_CALL["outcome"],
                    **({"why": redact(_CALL["why"])[:300]} if _CALL["how"] == "unsandboxed" and _CALL["why"] else {})})
-        except OSError:
-            pass
+        except OSError as error:
+            report_audit_failure("end", error)
 
 
 # ----------------------------------------------------------------------------------------------- protocol --
