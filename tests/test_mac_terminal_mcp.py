@@ -106,6 +106,45 @@ class Base(unittest.TestCase):
 
 
 class Protocol(Base):
+    def test_integer_fields_refuse_before_dispatch(self):
+        listed = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+        fields = {
+            (tool["name"], field): spec
+            for tool in listed
+            for field, spec in tool["inputSchema"]["properties"].items()
+            if spec["type"] == "integer"
+        }
+        self.assertEqual(
+            set(fields),
+            {("read_file", "offset"), ("read_file", "limit")}
+            | {(tool, "lines") for tool in ("session_start", "session_send", "session_read")},
+        )
+        for (tool, field), spec in fields.items():
+            maximum = 10**7 if field == "offset" else 2000
+            attempts = []
+
+            def handler(args):
+                attempts.append(args)
+                return "called"
+
+            with patch.dict(M.TOOLS, {tool: (handler, *M.TOOLS[tool][1:])}):
+                for invalid in (1.5, True, "2", None, 0, maximum + 1):
+                    with self.subTest(tool=tool, field=field, value=invalid):
+                        self.assertIn(field, self.refused(tool, **{field: invalid}))
+                        self.assertFalse(attempts)
+                self.assertEqual((spec["minimum"], spec["maximum"]), (1, maximum))
+                for valid in (1.0, maximum):
+                    self.ok(tool, **{field: valid})
+                    self.assertIs(type(attempts[-1][field]), int)
+                    self.assertEqual(attempts[-1][field], valid)
+        log = Path(self.tmp, "state", "audit.jsonl")
+        records = [json.loads(line) for line in log.read_text().splitlines()]
+        calls = [r for r in records if r["phase"] != "selftest"]
+        self.assertEqual([r["phase"] for r in calls], ["start", "end"] * 40)
+        for start, end in zip(calls[::2], calls[1::2]):
+            self.assertEqual(start["id"], end["id"])
+        self.assertEqual(sum(r["result"].startswith("refused") for r in calls[1::2]), 30)
+
     def test_handshake_and_tools(self):
         r = M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
         self.assertEqual(r["result"]["serverInfo"]["name"], "mac-terminal")
@@ -392,6 +431,14 @@ class Audit(Base):
 
 
 class Files(Base):
+    def test_F2_integer_line_ranges(self):
+        path = Path(self.home, "sample")
+        path.write_text("first\nsecond\nthird\n")
+        self.assertIn("offset", self.refused("read_file", path=str(path), offset=1.5))
+        self.assertIn("limit", self.refused("read_file", path=str(path), limit=2.9))
+        result = self.ok("read_file", path=str(path), offset=2.0, limit=1.0)
+        self.assertEqual(result.splitlines()[1:], ["     2\tsecond"])
+
     def test_write_read_modes(self):
         f = os.path.join(self.home, "a", "b.txt")
         self.refused("write_file", path=f, content="x")  # no parent
@@ -692,6 +739,15 @@ class Office(Base):
 
 @unittest.skipUnless(HAVE_TMUX, "needs tmux")
 class Sessions(Base):
+    def test_F3_invalid_lines_cannot_start_or_type(self):
+        self.assertIn("lines", self.refused("session_start", name="demo", lines=1.5))
+        self.assertFalse(M.has_session("demo"))
+        self.ok("session_start", name="demo", lines=1.0, wait_s=0.5)
+        marker = Path(self.home, "marker")
+        self.assertIn("lines", self.refused("session_send", name="demo", lines=1.5, text="echo bad >> marker"))
+        self.ok("session_send", name="demo", lines=1.0, text="echo good >> marker", wait_s=3)
+        self.assertEqual(marker.read_text(), "good\n")
+
     def test_recorded_output_pages_and_stale_cursor(self):
         self.set_policy(output_max_chars=1024)
         self.ok(

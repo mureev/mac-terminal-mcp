@@ -140,6 +140,10 @@ If you have these tools (in Cowork and Claude desktop they show up as the `mac-t
 | `keep_awake` | `caffeinate -dims` until Claude desktop quits (or for `hours`); `off`; `status`. |
 | `status` | Whether the fence works here (the self-test), what it protects, the policy in force, sessions, and calls per day: fenced, unsandboxed, refused. |
 
+Use whole numbers for file `offset` (1–10,000,000), file `limit` and session `lines` (both 1–2,000).
+Fractional line counts are refused before reading a file, starting a job or sending text.
+Fractional `wait_s` values remain valid.
+
 To follow a bursty job, start it with `record_output=true`, then call `session_read` with `cursor="start"` and pass
 each `Next cursor` back on the next call. Each page starts from that cursor. `wait_s` can wait for output or a regex
 within the next page. Terminal controls may appear as escapes. Recording is opt-in because it stores terminal
