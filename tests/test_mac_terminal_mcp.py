@@ -1094,20 +1094,45 @@ class Installer(unittest.TestCase):
             timeout=170,
         )
 
-    def test_installer_only_checks_the_current_account(self):
-        with open(os.path.join(ROOT, "install.sh")) as script:
-            lookup = next(line for line in script if line.startswith("claude_running()"))
-        probe = (
-            lookup
-            + """
-            unset SKIP_APP_CONTROL
-            pgrep() { [[ "$*" == "-u $EUID -x Claude" ]]; }
-            claude_running || exit 1
-            SKIP_APP_CONTROL=1
-            ! claude_running
-        """
-        )
-        subprocess.run(["/bin/bash", "-c", probe], check=True)
+    def test_F4_quit_requires_consent(self):
+        # Exercise the actual prompt and EXIT trap with a terminal and a simulated Desktop.
+        tools = Path(self.t) / "commands"
+        tools.mkdir()
+        state = tools / "running"
+        actions = tools / "actions"
+        for name, body in {
+            "pgrep": 'test "$*" = "-u $EUID -x Claude" && test -f "$FAKE/running"',
+            "osascript": 'echo quit >> "$FAKE/actions"; rm "$FAKE/running"',
+            "open": 'echo reopen >> "$FAKE/actions"',
+        }.items():
+            script = tools / name
+            script.write_text("#!/bin/bash\n" + body + "\n")
+            script.chmod(0o700)
+        env = dict(self.env, SKIP_APP_CONTROL="", FAKE=str(tools), PATH=str(tools) + ":/usr/bin:/bin")
+        original = Path(self.cfg).read_bytes()
+        for answer in ("no", "N", "maybe", "yes", ""):
+            state.touch()
+            actions.unlink(missing_ok=True)
+            master, slave = os.openpty()
+            try:
+                os.write(master, (answer + "\n").encode())
+                r = subprocess.run(
+                    ["/bin/bash", str(self.source / "install.sh"), "--remove", "--keep-copy"],
+                    env=env,
+                    stdin=slave,
+                    capture_output=True,
+                    timeout=10,
+                )
+            finally:
+                os.close(master)
+                os.close(slave)
+            if answer in ("yes", ""):
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(actions.read_text().splitlines(), ["quit", "reopen"])
+            else:
+                self.assertNotEqual(r.returncode, 0, answer)
+                self.assertFalse(actions.exists())
+                self.assertEqual(Path(self.cfg).read_bytes(), original)
 
     def servers(self):
         with open(self.cfg) as f:

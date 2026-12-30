@@ -93,7 +93,10 @@ quit_claude() {
   say "Claude is open. It has to be closed while its config is edited."
   [ -t 0 ] || die "Claude is open and there's no terminal to ask in. Quit Claude (Cmd+Q) and run this again from Terminal."
   read -r -p "  Quit Claude now? It reopens at the end. [Y/n] " a
-  [[ "$a" =~ ^[Nn]$ ]] && die "Quit Claude (Cmd+Q) and run this again."
+  case "$a" in
+    ""|[Yy]|[Yy][Ee][Ss]) ;;
+    *) die "Claude left open. Quit Claude (Cmd+Q) and run this again." ;;
+  esac
   osascript -e 'quit app "Claude"' >/dev/null 2>&1 || true
   echo "  (if Claude asks whether to quit while a task runs, click Quit)"
   for _ in $(seq 1 90); do claude_running || break; sleep 1; done
