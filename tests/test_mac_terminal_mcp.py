@@ -1040,7 +1040,7 @@ class Installer(unittest.TestCase):
 
         self.source = Path(self.t) / "source"
         self.source.mkdir()
-        for filename in ("install.sh", "mac_terminal_mcp.py"):
+        for filename in ("install.sh", "install_config.py", "mac_terminal_mcp.py"):
             shutil.copyfile(Path(ROOT) / filename, self.source / filename)
         policy = json.loads((Path(ROOT) / "policy.json").read_text())
         policy["tmux_socket"] = os.path.basename(self.t)
@@ -1256,8 +1256,25 @@ class Installer(unittest.TestCase):
         self.assertNotIn("private-error", r.stdout + r.stderr)
         self.assertEqual(files, {f.name: f.read_bytes() for f in self.inst.iterdir()})
         server.write_text(original + "\n# new version\n")
-        script = self.source / "install.sh"
-        script.write_text(script.read_text().replace("os.replace(tmp, p)", 'raise OSError("publish failure")', 1))
+        # Wrap only the scratch installer. Fail the config commit after swapping the directory.
+        helper = self.source / "install_config.py"
+        helper.rename(self.source / "transaction.py")
+        helper.write_text(
+            """import os, runpy
+from pathlib import Path
+from unittest.mock import patch
+
+replace = os.replace
+
+def commit(src, dst):
+    if Path(dst) == Path(os.environ["CFG"]):
+        raise OSError("publish failure")
+    return replace(src, dst)
+
+with patch("os.replace", side_effect=commit):
+    runpy.run_path(str(Path(__file__).with_name("transaction.py")), run_name="__main__")
+"""
+        )
         r = self.sh("--skip-tests")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("publish failure", r.stderr)

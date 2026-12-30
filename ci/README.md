@@ -4,6 +4,7 @@ The [workflow](../.github/workflows/checks.yml) compares the pull request merge 
 with its target commit. On a push to main it checks the range since the previous tip.
 See the Actions summary for counts and the job log for new findings. Scanner errors fail the job.
 
+- Bash checks installer syntax with `bash -n install.sh`. Ruff and Semgrep cover the Python configuration helper.
 - Gitleaks checks incoming commits, including changes later reverted. Run locally with
   `gitleaks git --config .gitleaks.toml --redact --log-opts="--diff-merges=first-parent origin/main..HEAD"`.
 - Trivy checks High and Critical vulnerabilities in supported dependency manifests.
