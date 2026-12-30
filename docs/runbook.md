@@ -277,6 +277,7 @@ it in the folder and re-running `install.sh`: restart clients to load the update
 | `protected_paths`, `protected_writes` | see file | Never writable in the fence; refused by `write_file`/`edit_file`. (`always_ask_paths` in a 0.6 policy is read as `protected_paths`.) |
 | `protected_folders` | `[]` | Folders whose contents are someone's sign-off: protected for fenced commands and file writes. |
 | `deny_words`, `deny_patterns`, `deny_paths` | sudo, ssh, Keychain reads, `~/.ssh`, `~/.aws`, ... | Refused outright (speed bump; `deny_paths` are also unreadable and unwritable in the fence). |
+| `run_timeout_max_s` | `45` | Maximum requested duration for `run` in seconds. A finite number of at least 1, including fractions. Requests must also stay within 1–45 seconds. If the policy limit is below 30, supply `timeout_s` explicitly or the default request of 30 seconds is refused. The overall 60-second call budget can shorten execution. |
 | `network` | `true` | The fence's network. |
 | `allow_outside_sandbox` | `true` | `false`: `outside_sandbox` is refused. |
 | `sandbox_selftest` | `true` | Keep enabled. Disabling checks is for test fixtures and leaves the fence unverified. |
