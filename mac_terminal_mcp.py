@@ -994,14 +994,24 @@ def _selftest() -> dict:
         st["checks"].append("writes outside its folders, to the state folder and to protected paths refused")
         o = other_case(prot, work)
         if o:  # a case-insensitive volume: the same folder, spelled otherwise
-            sb(probe, ["/usr/bin/touch", os.path.join(o, "y")])
+            rc, _ = sb(probe, ["/usr/bin/touch", os.path.join(o, "y")])
+            if rc != 1:
+                raise ProbeFailure("could not confirm refusal of a protected write in another letter case")
             if os.path.exists(os.path.join(prot, "y")):
                 raise ProbeFailure("the sandbox let a protected path be written in another letter case")
             st["checks"].append("and in another letter case")
-        sb(probe, ["/usr/bin/touch", os.path.join(work, ".git", "hooks", "x")])
-        sb(probe, ["/bin/mv", os.path.join(work, ".git"), os.path.join(work, "dot-git")])
+        control = os.path.join(work, "renamed")
+        rc, _ = sb(probe, ["/bin/mv", os.path.join(work, "ok"), control])
+        if rc != 0 or not os.path.isfile(control):
+            raise ProbeFailure("could not confirm a permitted rename")
+        rc, _ = sb(probe, ["/usr/bin/touch", os.path.join(work, ".git", "hooks", "x")])
+        if rc != 1:
+            raise ProbeFailure("could not confirm refusal of a .git/hooks write")
         if os.path.exists(os.path.join(work, ".git", "hooks", "x")):
             raise ProbeFailure("the sandbox let a command write .git/hooks")
+        rc, _ = sb(probe, ["/bin/mv", os.path.join(work, ".git"), os.path.join(work, "dot-git")])
+        if rc != 1:
+            raise ProbeFailure("could not confirm refusal of a .git rename")
         if os.path.exists(os.path.join(work, "dot-git")) or not os.path.isdir(os.path.join(work, ".git", "hooks")):
             raise ProbeFailure("the sandbox let a command rename .git (and so bring hooks back under another name)")
         st["checks"].append(".git hooks protected, .git can't be renamed")
@@ -1079,9 +1089,9 @@ def _selftest() -> dict:
                 if not (APP + "-ok" in out and ("git-ok" in out) == want_git):
                     continue
                 if name == "signals":  # proven: it must not be able to kill a process outside
-                    sb(prof, [sh, "-c", f"kill {sleeper.pid}"])
+                    rc, _ = sb(prof, [sh, "-c", f"kill {sleeper.pid}"])
                     time.sleep(0.2)
-                    if sleeper.poll() is not None:
+                    if rc != 1 or sleeper.poll() is not None:
                         continue
                 st["extras"].append(name)
             if st["extras"]:  # all of them together, as real calls get them
