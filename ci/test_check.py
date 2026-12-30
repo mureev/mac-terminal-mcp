@@ -56,14 +56,15 @@ class Gate(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             check.report(self.head, "false")
 
-    def test_format_only_changed_lines_and_lint(self):
-        for tree in (self.base, self.head):
-            (tree / "example.py").write_text("a= 1\n")
-        check.python_style(self.base, self.head)
-        for line, error in (("b= 2", ValueError), ("print(undefined)", subprocess.CalledProcessError)):
-            (self.head / "example.py").write_text("a= 1\n" + line + "\n")
-            with self.assertRaises(error):
-                check.python_style(self.base, self.head)
-        (self.head / "example.py").write_text("a = 1\ndef new():\n    pass\n")
-        with self.assertRaises(ValueError):
-            check.python_style(self.base, self.head)
+    def test_lint_and_format_entire_tree(self):
+        path = self.head / "example.py"
+        path.write_text("a = 1\n\ndef new():\n    pass\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            check.python_style(self.head)
+        path.write_text("a = 1\n\n\ndef new():\n    pass\n")
+        check.python_style(self.head)
+        for source in ("a= 1\n", "print(undefined)\n"):
+            with self.subTest(source=source):
+                path.write_text(source)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    check.python_style(self.head)

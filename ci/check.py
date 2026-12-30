@@ -1,6 +1,5 @@
 """Compare two exported trees using the same scanners, rules and vulnerability database."""
 
-import difflib
 import json
 import os
 import subprocess
@@ -64,17 +63,7 @@ def static_analysis(tree):
     return matches
 
 
-def changed_lines(before, after, *, include_gaps=False):
-    changes = difflib.SequenceMatcher(None, before, after, autojunk=False)
-    for tag, _, _, start, end in changes.get_opcodes():
-        if tag in {"insert", "replace"}:
-            yield from range(start + 1, end + 1)
-        elif include_gaps and tag == "delete":
-            # Ruff would insert a missing separator here.
-            yield end + 1
-
-
-def python_style(base, head):
+def python_style(head):
     options = ["--isolated", "--target-version", "py39", "--no-cache"]
     files = sources(head)
     subprocess.run(
@@ -82,26 +71,11 @@ def python_style(base, head):
         cwd=head,
         check=True,
     )
-    failed = False
-    for path in files:
-        before = (base / path).read_bytes().splitlines(True) if (base / path).exists() else []
-        source = (head / path).read_bytes()
-        after = source.splitlines(True)
-        changed = set(changed_lines(before, after))
-        if not changed:
-            continue
-        # --range can expand a single changed comment to an entire existing dictionary.
-        formatted = subprocess.check_output(
-            ["ruff", "format", *options, "--line-length", "120", "--stdin-filename", path, "-"],
-            cwd=head,
-            input=source,
-        )
-        violations = changed.intersection(changed_lines(formatted.splitlines(True), after, include_gaps=True))
-        if violations:
-            print(f"Ruff format {path} lines {sorted(violations)}")
-            failed = True
-    if failed:
-        raise ValueError("format the changed lines with Ruff")
+    subprocess.run(
+        ["ruff", "format", *options, "--line-length", "120", "--check", "--quiet", "--", *files],
+        cwd=head,
+        check=True,
+    )
 
 
 def summary(message):
@@ -128,6 +102,6 @@ if __name__ == "__main__":
     failed = False
     for scan in (static_analysis, dependencies):
         failed |= compare(scan, base, head)
-    python_style(base, head)
-    summary("Ruff passed (lint all Python, format changed ranges)")
+    python_style(head)
+    summary("Ruff passed (lint and format all Python)")
     sys.exit(int(failed))
