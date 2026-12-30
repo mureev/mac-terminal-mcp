@@ -10,8 +10,18 @@ from pathlib import Path
 def unique(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise SystemExit("Duplicate JSON keys in Claude config. Resolve them before installing.")
+        raise SystemExit("Duplicate JSON keys. Check the Claude config and policy files.")
     return result
+
+
+def read_policy(path):
+    try:
+        policy = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    except (ValueError, OSError, RecursionError):
+        raise SystemExit("Missing or unreadable policy JSON.") from None
+    if not isinstance(policy, dict):
+        raise SystemExit("Expected a policy object.")
+    return policy
 
 
 def check_directory(directory, server):
@@ -80,7 +90,7 @@ def main(env):
         return
 
     if action in ("stage", "check"):
-        expected = json.loads(Path(env["POLICY_SRC"]).read_bytes())
+        expected = read_policy(Path(env["POLICY_SRC"]))
         if env["TMUX_BIN"]:
             expected["tmux"] = env["TMUX_BIN"]
         if action == "stage":
@@ -93,10 +103,7 @@ def main(env):
         else:
             print(f"  ✓ {name} entry present")
         if inst.is_dir():
-            try:
-                actual = json.loads((inst / "policy.json").read_bytes())
-            except (ValueError, OSError):
-                raise SystemExit("Missing or unreadable installed policy.json.")
+            actual = read_policy(inst / "policy.json")
             if json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True):
                 print("  ✓ Installed policy matches")
             else:
