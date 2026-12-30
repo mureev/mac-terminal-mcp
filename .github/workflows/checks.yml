@@ -22,10 +22,34 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check installer shell syntax
-        run: bash -n install.sh
+      - name: Export tracked blobs without archive filters
+        id: export
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          for pair in "base:$BASE" "head:HEAD"; do
+            dest="$RUNNER_TEMP/${pair%%:*}"
+            mkdir "$dest"
+            git ls-tree -rz "${pair#*:}" > "$RUNNER_TEMP/files"
+            while IFS= read -r -d '' record; do
+              meta=${record%%$'\t'*}
+              path=${record#*$'\t'}
+              case "$meta" in
+                "100644 blob "*|"100755 blob "*) ;;
+                *) echo "Expected regular source files"; exit 1 ;;
+              esac
+              case "${path##*/}" in
+                .gitattributes|.gitleaksignore|.semgrepignore|.trivyignore*)
+                  echo "Unexpected archive or scanner exclusions"; exit 1 ;;
+              esac
+              mkdir -p "$(dirname "$dest/$path")"
+              git cat-file blob "${meta##* }" > "$dest/$path"
+            done < "$RUNNER_TEMP/files"
+          done
+          bash -n "$RUNNER_TEMP/head/install.sh"
 
       - name: Install scanners in the runner temp directory
+        id: tools
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
@@ -40,21 +64,38 @@ jobs:
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
       - name: Scan incoming commits for secrets
+        id: secrets
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$BASE" HEAD
-          gitleaks git --config .gitleaks.toml --redact --log-opts="--diff-merges=first-parent $BASE..HEAD"
-          echo "Gitleaks passed for $BASE..$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          touch "$RUNNER_TEMP/empty"
+          gitleaks git --exit-code 23 --config "$RUNNER_TEMP/base/.gitleaks.toml" --redact \
+            --ignore-gitleaks-allow --gitleaks-ignore-path "$RUNNER_TEMP/empty" \
+            --log-opts="--diff-merges=first-parent $BASE..HEAD"
+          echo "Gitleaks passed for $BASE..$GITHUB_SHA" | tee "$RUNNER_TEMP/secrets-ok" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Exercise gates and compare the actual merge result with its base
+      - name: Compare both trees with the base scanner and rules
+        id: compare
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
           trivy fs --disable-telemetry --download-db-only
-          GITHUB_STEP_SUMMARY="" python -B -m unittest discover -s ci -v
-          mkdir "$RUNNER_TEMP/base" "$RUNNER_TEMP/head"
-          git archive "$BASE" | tar -xf - -C "$RUNNER_TEMP/base"
-          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/head"
-          python -B ci/check.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/head"
+          GITHUB_STEP_SUMMARY="$RUNNER_TEMP/report" python -I -B base/ci/check.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/head"
+          cat "$RUNNER_TEMP/report" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require evidence for each scanner
+        if: always()
+        env:
+          EXPORTED: ${{ steps.export.outcome }}
+          INSTALLED: ${{ steps.tools.outcome }}
+          SECRETS: ${{ steps.secrets.outcome }}
+          COMPARED: ${{ steps.compare.outcome }}
+        run: |
+          set -euo pipefail
+          test "$EXPORTED/$INSTALLED/$SECRETS/$COMPARED" = success/success/success/success
+          grep -Fxq "Gitleaks passed for $BASE..$GITHUB_SHA" "$RUNNER_TEMP/secrets-ok"
+          grep -Eq '^Semgrep: [0-9]+ base, [0-9]+ current, 0 new$' "$RUNNER_TEMP/report"
+          grep -Eq '^Trivy: [0-9]+ base, [0-9]+ current, 0 new$' "$RUNNER_TEMP/report"
+          grep -q '^Ruff passed' "$RUNNER_TEMP/report"
 
       - name: Check the pull request title or the single commit on main
         run: |
@@ -69,3 +110,11 @@ jobs:
             echo "Use a Conventional Commit title up to 72 characters."
             exit 1
           }
+
+      - name: Test the approved and proposed checks after scanning
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          for tree in base head; do
+            GITHUB_STEP_SUMMARY="" python -I -B -m unittest discover -s "$tree/ci" -v
+          done
