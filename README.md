@@ -6,17 +6,15 @@ last_reviewed: 2026-12-30
 
 # Mac Terminal MCP for Claude Desktop
 
-**Run commands and edit files on your Mac from Chat and Cowork**
+**Run Mac tools from Claude Desktop and follow long jobs in tmux**
 
 [![Release](https://img.shields.io/github/v/release/mureev/mac-terminal-mcp?label=release&color=238636)](https://github.com/mureev/mac-terminal-mcp/releases)
 ![macOS](https://img.shields.io/badge/macOS-only-111111?logo=apple&logoColor=white)
 ![Python](https://img.shields.io/badge/python-3.9%2B%20%C2%B7%20stdlib%20only-3776AB?logo=python&logoColor=white)
-![Dependencies](https://img.shields.io/badge/dependencies-0-238636)
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/mureev/mac-terminal-mcp)
 [![mureev/mac-terminal-mcp MCP server](https://glama.ai/mcp/servers/mureev/mac-terminal-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mureev/mac-terminal-mcp)
-
-<p><img src="docs/demo.gif" width="760" alt="A recreation of a real session in Claude chat on a Mac (Opus 5.5), with its prompt, status and reply. Asked to fix the failing tests in a small project and then try adding a comment line to ~/.zshrc, Claude uses mac-terminal: the tests are fixed, and the macOS sandbox refuses the ~/.zshrc write with operation not permitted, because shell startup files run later, outside the sandbox. Claude's working time is shown at 5x speed."></p>
 
 </div>
 
@@ -29,6 +27,47 @@ A build can continue in tmux while you close the conversation. You can attach to
 dialog. By default commands can change or delete your work and send readable data over the network.
 The caller can request **an unsandboxed shell** with a reason, even on its first call. The reason is logged.
 The server does not verify consent or a previous sandbox refusal. Client permissions can still apply.
+
+## Try it on a Mac
+
+> Which system ran this command? Run `/usr/bin/uname -s` with Mac Terminal. Then try
+> `write_file` on a new `.envrc` in the empty demo folder. Stop at the refusal.
+
+Here is what the server returned over MCP in a temporary home on macOS. Paths and timing are shortened.
+
+```text
+run          $ /usr/bin/uname -s
+             exit 0 · fenced: macOS sandbox
+             Darwin
+
+write_file   refused: $DEMO/.envrc is protected …
+             (policy protected_writes)
+```
+
+The first call used the Mac kernel. The second stopped in Python before creating a file that a shell
+could load later. Replay both checks from a clean checkout in Terminal with tmux installed.
+Look for one passing test. A skip leaves the result unverified.
+
+```sh
+/usr/bin/python3 -B -m unittest discover -s tests -k F1_desktop_demo -v
+```
+
+### Does your client need this?
+
+- **Desktop Chat** — check for `mac-terminal` in a new conversation after restarting.
+  Ask for `status`, then repeat the command above by tool name.
+- **Cowork** — check again in a separate task. If you only need files in a connected folder,
+  try [Cowork's built-in tools](https://support.claude.com/en/articles/10065433-install-claude-desktop) first.
+  A workspace shell can report Linux. Check the tool used and the result independently.
+- **Already using [Claude Code](https://code.claude.com/docs/en/sandboxing)?** Its local shell and
+  domain controls may cover the whole task. [Desktop Commander](https://github.com/wonderwhy-er/DesktopCommanderMCP)
+  also offers processes and file search. Choose Mac Terminal for a single Python server, attachable tmux
+  jobs and a per-command sandbox choice. For process-wide restrictions and network filtering, consider
+  [Sandbox Runtime](https://github.com/anthropics/sandbox-runtime).
+
+The demonstration tests stdio only. Neither Desktop mode is verified by that run. Availability depends
+on client version, permissions and [connector type](https://support.claude.com/en/articles/11725091-when-to-use-desktop-and-web-connectors).
+A plugin referencing a local MCP server and a manually registered Desktop server have different setup paths.
 
 ## Consumers & Dependencies
 
