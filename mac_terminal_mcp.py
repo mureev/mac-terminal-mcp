@@ -511,11 +511,16 @@ def temp_dirs() -> list:
         for key in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"):
             try:
                 r = subprocess.run(["/usr/bin/getconf", key], stdout=PIPE, stderr=DEVNULL, timeout=5)
-                v = r.stdout.decode().strip()
-                if r.returncode == 0 and v:
-                    out.append(os.path.realpath(v))
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+                if r.returncode:
+                    diagnostic(f"getconf {key} unavailable (exit {r.returncode})")
+                    continue
+                path = r.stdout.decode().strip()
+                if not os.path.isabs(path) or "\0" in path:
+                    diagnostic(f"getconf {key} unavailable (invalid path)")
+                    continue
+                out.append(os.path.realpath(path))
+            except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
+                diagnostic(f"getconf {key} unavailable ({type(error).__name__})")
     return sorted(set(out))
 
 
@@ -525,6 +530,7 @@ def tmux_paths() -> list:
     try:
         t = tmux_exe()
     except Refused:
+        diagnostic("tmux path unavailable (executable not found)")
         return []
     return sorted({t, os.path.realpath(t)})
 

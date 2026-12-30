@@ -218,7 +218,9 @@ and block operations that depend on the lookup.
 Missing job metadata defaults to unsandboxed. A missing exit file can mean a job is still running.
 Permission fallbacks for file reads and writes through tmux are expected. Already removed temporary files
 need no cleanup. Check server stderr for unexpected metadata, exit, command output, build log or cleanup
-errors. These diagnostics omit paths and record contents. Output may be incomplete even with a known exit code.
+errors. If `getconf` fails, the server keeps the temporary folders it could resolve and reports the missing
+lookup. A missing tmux executable also produces a diagnostic. Check the installation before running jobs.
+These diagnostics omit paths and record contents. Output may be incomplete even with a known exit code.
 
 **The deny lists** in `policy.json`: `sudo`/`su`, `ssh`/`scp`/`sftp`/`ansible`, Keychain password reads, and the
 secret folders. A **speed bump**: it stops honest mistakes and obvious injections, in and out of the fence. The fence
