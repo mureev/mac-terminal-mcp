@@ -2058,6 +2058,34 @@ class LocalState(Base):
         path.write_text("first\n" + valid + "\n")
         self.assertEqual(M._audit_tail(len(valid) + 1), ([json.loads(valid)], ""))
 
+    def test_optional_path_discovery(self):
+        found = subprocess.CompletedProcess([], 0, b"/tmp/available\n")
+        for failure in (
+            PermissionError(13, "private-marker"),
+            subprocess.TimeoutExpired("private-marker", 5),
+            subprocess.CompletedProcess([], 1, b"private-marker"),
+            subprocess.CompletedProcess([], 0, b""),
+            subprocess.CompletedProcess([], 0, b"\xff"),
+        ):
+            self.errors.seek(0)
+            self.errors.truncate()
+            with (
+                patch.object(sys, "platform", "darwin"),
+                patch.object(subprocess, "run", side_effect=[failure, found]),
+                patch("sys.stdout", new_callable=io.StringIO) as stdout,
+            ):
+                dirs = M.temp_dirs()
+            self.assertIn(os.path.realpath("/tmp/available"), dirs)
+            self.assertIn(os.path.realpath("/tmp"), dirs)
+            self.assertIn("getconf", self.errors.getvalue())
+            self.assertNotIn("private-marker", self.errors.getvalue() + str(dirs))
+            self.assertNotIn("/tmp", self.errors.getvalue())
+            self.assertFalse(stdout.getvalue())
+        with patch.object(M, "tmux_exe", side_effect=M.Refused("private-marker")):
+            self.assertEqual(M.tmux_paths(), [])
+        self.assertIn("tmux path", self.errors.getvalue())
+        self.assertNotIn("private-marker", self.errors.getvalue())
+
     def test_F3_discovery(self):
         for message in (b"no server running on /socket", b"error connecting to /socket (No such file or directory)"):
             with patch.object(M, "tmux_run", return_value=subprocess.CompletedProcess([], 1, b"", message)):
