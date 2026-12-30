@@ -68,8 +68,12 @@ def main():
             "except Exception as e:\n print('BLOCK' + 'ED', type(e).__name__)" % srv.getsockname()[1])
     try:
         os.makedirs(repo)
-        subprocess.run(f"cd {q(repo)} && git init -q && git -c user.email=e@x -c user.name=n commit -q "
-                       "--allow-empty -m init", shell=True, check=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.email=e@x", "-c", "user.name=n", "commit", "-q", "--allow-empty", "-m", "init"],
+            cwd=repo,
+            check=True,
+        )
         rc, out = run(["/bin/zsh", "-l", "-c", "echo shell-ok; git --version >/dev/null 2>&1 && echo git-ok"])
         r["login shell starts, git runs"] = "shell-ok" in out and "git-ok" in out
         sh(f"touch {q(junk[0])}")
