@@ -6,6 +6,7 @@ The shell is bash here (tests must not depend on the Mac's zsh setup); macOS-onl
 are skipped elsewhere. Every test uses its own tmux socket and state directory. sandbox-exec is a stand-in that
 records the fence's profile and runs the command; the real sandbox is tested on a Mac (MacSandbox).
 """
+
 from __future__ import annotations
 
 import io
@@ -111,9 +112,26 @@ class Protocol(Base):
         self.assertEqual(r["result"]["protocolVersion"], "2025-06-18")
         self.assertIn("Do not use this for remote administration", r["result"]["instructions"])
         names = [t["name"] for t in M.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]]
-        self.assertEqual(sorted(names), sorted(["run", "session_start", "session_send", "session_read", "session_list",
-                                                "session_stop", "read_file", "write_file", "edit_file", "open",
-                                                "notify", "keep_awake", "status"]))
+        self.assertEqual(
+            sorted(names),
+            sorted(
+                [
+                    "run",
+                    "session_start",
+                    "session_send",
+                    "session_read",
+                    "session_list",
+                    "session_stop",
+                    "read_file",
+                    "write_file",
+                    "edit_file",
+                    "open",
+                    "notify",
+                    "keep_awake",
+                    "status",
+                ]
+            ),
+        )
         # 0.4.0: no host-management tools
         self.assertFalse([n for n in names if n.startswith("hosts_")], names)
         for t in M.tools():
@@ -134,14 +152,17 @@ class Protocol(Base):
             calls.append(args)
             err = b"server exited unexpectedly" if len(calls) == 1 else b""
             return subprocess.CompletedProcess(args, 1 if err else 0, b"ok", err)
+
         real = M.tmux_run
         M.tmux_run = fake
         try:
             self.assertEqual(M.tmux("new-session", "-d", "-s", "x"), "ok")
             self.assertEqual(len(calls), 2)
             calls.clear()
-            M.tmux_run = lambda *a, timeout=10: (calls.append(a),
-                                                 subprocess.CompletedProcess(a, 1, b"", b"duplicate session: x"))[1]
+            M.tmux_run = lambda *a, timeout=10: (
+                calls.append(a),
+                subprocess.CompletedProcess(a, 1, b"", b"duplicate session: x"),
+            )[1]
             with self.assertRaises(M.Refused):
                 M.tmux("new-session", "-d", "-s", "x")
             self.assertEqual(len(calls), 1)
@@ -159,9 +180,11 @@ class Protocol(Base):
     def test_protocol_negotiation(self):
         """0.7.1: Claude desktop asks for 2025-11-25; 0.7.0 didn't know it and answered with its oldest, 2024-11-05
         (no tool annotations). A known version is echoed; an unknown one gets the newest this server speaks."""
+
         def ask(v):
             r = M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": v}})
             return r["result"]["protocolVersion"]
+
         self.assertEqual(ask("2025-11-25"), "2025-11-25")
         self.assertEqual(ask("2025-03-26"), "2025-03-26")
         self.assertEqual(ask("2099-01-01"), M.PROTOCOLS[0])
@@ -185,25 +208,37 @@ class Protocol(Base):
 
     def test_unknown_argument_and_tool(self):
         self.refused("run", command="true", force=True)
-        self.refused("run", command="true", grant="g-000000000000")         # 0.7: no grants
+        self.refused("run", command="true", grant="g-000000000000")  # 0.7: no grants
         self.refused("nope")
-        self.refused("approval_status")                                     # 0.7: it is status now
+        self.refused("approval_status")  # 0.7: it is status now
 
     def test_stdio_roundtrip(self):
-        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
-        p = subprocess.run([sys.executable, "-I", "-B", SERVER_PY],
-                           input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True,
-                           env={**os.environ, f"{M.APP_ENV}_POLICY": self.policy_file}, timeout=20)
+        msgs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ]
+        p = subprocess.run(
+            [sys.executable, "-I", "-B", SERVER_PY],
+            input="\n".join(json.dumps(m) for m in msgs) + "\n",
+            capture_output=True,
+            text=True,
+            env={**os.environ, f"{M.APP_ENV}_POLICY": self.policy_file},
+            timeout=20,
+        )
         lines = [json.loads(x) for x in p.stdout.splitlines()]
         self.assertEqual([x["id"] for x in lines], [1, 2])
 
     def test_bad_policy_key_stops_the_server(self):
         with open(self.policy_file, "w") as f:
             json.dump({"shel": ["/bin/sh", "-c"]}, f)
-        p = subprocess.run([sys.executable, "-I", "-B", SERVER_PY], input="",
-                           capture_output=True, text=True, env={**os.environ, f"{M.APP_ENV}_POLICY": self.policy_file})
+        p = subprocess.run(
+            [sys.executable, "-I", "-B", SERVER_PY],
+            input="",
+            capture_output=True,
+            text=True,
+            env={**os.environ, f"{M.APP_ENV}_POLICY": self.policy_file},
+        )
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("unknown keys", p.stderr)
 
@@ -232,16 +267,21 @@ class Run(Base):
         """macOS privacy lets tmux read Documents, not the server's Python: run executes in the tmux server."""
         os.environ["SSH_AUTH_SOCK"] = os.path.join(self.tmp, "agent.sock")
         self.addCleanup(os.environ.pop, "SSH_AUTH_SOCK", None)
-        t = self.ok("run", command="echo in:${TMUX:+tmux}:${SSH_AUTH_SOCK:+agent}; echo to-stderr >&2; exit 4",
-                    outside_sandbox=True, why="test: look at the pane's environment")
+        t = self.ok(
+            "run",
+            command="echo in:${TMUX:+tmux}:${SSH_AUTH_SOCK:+agent}; echo to-stderr >&2; exit 4",
+            outside_sandbox=True,
+            why="test: look at the pane's environment",
+        )
         self.assertIn("in:tmux:agent", t)
         f = self.ok("run", command="echo fenced:${TMUX:-unset}:${TMUX_PANE:-unset}:${SSH_AUTH_SOCK:-unset}")
-        self.assertIn("fenced:unset:unset:unset", f)                    # v0.7: they point at unsandboxed servers
+        self.assertIn("fenced:unset:unset:unset", f)  # v0.7: they point at unsandboxed servers
         self.assertIn("to-stderr", t)
         self.assertIn("exit 4", t)
         self.assertNotIn(M.X_PREFIX, self.ok("session_list"))
-        r = subprocess.run(["tmux", "-L", self.socket, "list-sessions", "-F", "#{session_name}"], capture_output=True,
-                           text=True)
+        r = subprocess.run(
+            ["tmux", "-L", self.socket, "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True
+        )
         self.assertNotIn(M.X_PREFIX, r.stdout)
         self.assertEqual(os.listdir(os.path.join(self.tmp, "state", "x")), [])
 
@@ -249,10 +289,17 @@ class Run(Base):
         self.refused("run", command="true", timeout_s=46)
 
     def test_deny_list(self):
-        for cmd in ("sudo ls", "/usr/bin/sudo -n true", "ssh prod-host", "scp a b:", "ansible-playbook x.yml",
-                    "bash -c 'security find-generic-password -s some-mcp-token -w'", "security dump-keychain",
-                    "cat ~/.ssh/id_ed25519",
-                    f"ls {os.path.join(self.tmp, 'state')}"):
+        for cmd in (
+            "sudo ls",
+            "/usr/bin/sudo -n true",
+            "ssh prod-host",
+            "scp a b:",
+            "ansible-playbook x.yml",
+            "bash -c 'security find-generic-password -s some-mcp-token -w'",
+            "security dump-keychain",
+            "cat ~/.ssh/id_ed25519",
+            f"ls {os.path.join(self.tmp, 'state')}",
+        ):
             self.assertIn("deny", self.refused("run", command=cmd), cmd)
 
     def test_cwd_in_a_denied_path(self):
@@ -313,8 +360,9 @@ class Audit(Base):
 
     def test_client_and_shell_outcomes(self):
         with patch.dict(M.CLIENT), patch.object(M, "_session_names", return_value=[]):
-            M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                      "params": {"clientInfo": {"name": "Test Client"}}})
+            M.handle(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "Test Client"}}}
+            )
             for code, timed_out in ((3, False), (None, True), (0, False)):
                 with patch.object(M, "via_tmux", return_value=(code, "", "", timed_out)):
                     self.ok("run", command="true")
@@ -346,14 +394,14 @@ class Audit(Base):
 class Files(Base):
     def test_write_read_modes(self):
         f = os.path.join(self.home, "a", "b.txt")
-        self.refused("write_file", path=f, content="x")                    # no parent
+        self.refused("write_file", path=f, content="x")  # no parent
         self.ok("write_file", path=f, content="one\ntwo\n", make_dirs=True)
-        self.refused("write_file", path=f, content="again")                # create refuses an existing file
+        self.refused("write_file", path=f, content="again")  # create refuses an existing file
         os.chmod(f, 0o600)
         self.ok("write_file", path=f, content="1\n2\n3\n", mode="overwrite")
-        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)                # permissions kept
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)  # permissions kept
         self.ok("write_file", path=f, content="4\n", mode="append")
-        t = self.ok("read_file", path="a/b.txt", offset=2, limit=2)        # relative to default_cwd
+        t = self.ok("read_file", path="a/b.txt", offset=2, limit=2)  # relative to default_cwd
         self.assertIn("     2\t2", t)
         self.assertIn("     3\t3", t)
         self.assertNotIn("\t4", t)
@@ -377,7 +425,7 @@ class Files(Base):
         self.refused("write_file", path=os.path.join(self.tmp, "state", "checks.json"), content="{}", mode="overwrite")
         link = os.path.join(self.home, "innocent")
         os.symlink(s, link)
-        self.refused("read_file", path=link)                               # symlinks resolve before the check
+        self.refused("read_file", path=link)  # symlinks resolve before the check
         b = os.path.join(self.home, "b.bin")
         with open(b, "wb") as f:
             f.write(b"\x00\x01")
@@ -414,13 +462,14 @@ class Edit(Base):
     def test_F2_exact_unique_and_replace_all(self):
         t = self.ok("edit_file", path=self.f, old_string="def a():\n    return 1", new_string="def a():\n    return 2")
         self.assertIn("1 replacement at line 1", t)
-        self.assertIn("     2\t    return 2", t)                   # shows the result, numbered
+        self.assertIn("     2\t    return 2", t)  # shows the result, numbered
         self.assertEqual(self.text(), "def a():\n    return 2\n\n\ndef b():\n    return 1\n")
-        self.assertEqual(os.stat(self.f).st_mode & 0o777, 0o640)        # permissions kept
+        self.assertEqual(os.stat(self.f).st_mode & 0o777, 0o640)  # permissions kept
         with open(self.f, "a") as f:
             f.write("def c():\n    return 1\n")
-        self.assertIn("(lines 6, 8)", self.refused("edit_file", path=self.f, old_string="return 1",
-                                                                  new_string="return 3"))
+        self.assertIn(
+            "(lines 6, 8)", self.refused("edit_file", path=self.f, old_string="return 1", new_string="return 3")
+        )
         self.ok("edit_file", path=self.f, old_string="return 1", new_string="return 3", replace_all=True)
         self.assertEqual(self.text().count("return 3"), 2)
 
@@ -461,7 +510,7 @@ class Edit(Base):
         with open(self.f, "wb") as f:
             f.write(b"one\r\ntwo\r\nthree\r\n")
         self.ok("edit_file", path=self.f, old_string="two\nthree", new_string="2\n3")
-        self.assertEqual(self.text(), "one\r\n2\r\n3\r\n")               # Windows line ends kept
+        self.assertEqual(self.text(), "one\r\n2\r\n3\r\n")  # Windows line ends kept
         with open(self.f, "wb") as f:
             f.write(b"caf\xe9\n")
         self.assertIn("not UTF-8", self.refused("edit_file", path=self.f, old_string="caf", new_string="x"))
@@ -487,10 +536,12 @@ class Edit(Base):
                 with open(self.f, "a") as fh:
                     fh.write("his own edit\n")
             return data
+
         M.read_bytes = read_then_someone_edits
         try:
-            self.assertIn("changed while", self.refused("edit_file", path=self.f, old_string="def a():",
-                                                        new_string="def z():"))
+            self.assertIn(
+                "changed while", self.refused("edit_file", path=self.f, old_string="def a():", new_string="def z():")
+            )
         finally:
             M.read_bytes = real
         self.assertTrue(self.text().startswith("def a():"))
@@ -499,6 +550,7 @@ class Edit(Base):
 
 def _zip(path, files):
     import zipfile
+
     with zipfile.ZipFile(path, "w") as z:
         for name, body in files.items():
             z.writestr(name, body)
@@ -514,11 +566,14 @@ PP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
 
 def tiny_pdf(text: str) -> bytes:
     stream = f"BT /F1 18 Tf 20 100 Td ({text}) Tj ET"
-    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R "
-            "/Resources << /Font << /F1 5 0 R >> >> >>",
-            f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R >> >> >>",
+        f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
     out, offs = b"%PDF-1.4\n", []
     for i, o in enumerate(objs, 1):
         offs.append(len(out))
@@ -532,12 +587,17 @@ def tiny_pdf(text: str) -> bytes:
 class Office(Base):
     def test_docx(self):
         p = os.path.join(self.home, "memo.docx")
-        _zip(p, {"word/document.xml": f'<w:document {W}><w:body>'
-                 '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Plan</w:t></w:r></w:p>'
-                 '<w:p><w:r><w:t xml:space="preserve">Ship </w:t></w:r><w:r><w:t>v0.3.2</w:t></w:r></w:p>'
-                 '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>who</w:t></w:r></w:p></w:tc>'
-                 '<w:tc><w:p><w:r><w:t>Alice</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
-                 '</w:body></w:document>'})
+        _zip(
+            p,
+            {
+                "word/document.xml": f"<w:document {W}><w:body>"
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Plan</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t xml:space="preserve">Ship </w:t></w:r><w:r><w:t>v0.3.2</w:t></w:r></w:p>'
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>who</w:t></w:r></w:p></w:tc>"
+                "<w:tc><w:p><w:r><w:t>Alice</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+                "</w:body></w:document>"
+            },
+        )
         t = self.ok("read_file", path=p)
         self.assertIn("# Plan", t)
         self.assertIn("Ship v0.3.2", t)
@@ -545,14 +605,19 @@ class Office(Base):
 
     def test_xlsx(self):
         p = os.path.join(self.home, "budget.xlsx")
-        _zip(p, {"xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="Q4" sheetId="1" r:id="rId1"/></sheets></workbook>',
-                 "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
-                 "xl/sharedStrings.xml": f'<sst {S}><si><t>item</t></si><si><t>cost</t></si><si><t>VPS</t></si></sst>',
-                 "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData>'
-                 '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
-                 '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="C2"><f>B2*2</f><v>84</v></c></row>'
-                 '<row r="3"><c r="B3"><f>SUM(B1:B2)</f></c></row>'
-                 '</sheetData></worksheet>'})
+        _zip(
+            p,
+            {
+                "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="Q4" sheetId="1" r:id="rId1"/></sheets></workbook>',
+                "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+                "xl/sharedStrings.xml": f"<sst {S}><si><t>item</t></si><si><t>cost</t></si><si><t>VPS</t></si></sst>",
+                "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData>"
+                '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+                '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="C2"><f>B2*2</f><v>84</v></c></row>'
+                '<row r="3"><c r="B3"><f>SUM(B1:B2)</f></c></row>'
+                "</sheetData></worksheet>",
+            },
+        )
         t = self.ok("read_file", path=p)
         self.assertIn("## Sheet: Q4", t)
         self.assertIn("1\titem\tcost", t)
@@ -561,14 +626,19 @@ class Office(Base):
 
     def test_pptx(self):
         p = os.path.join(self.home, "deck.pptx")
-        _zip(p, {"ppt/presentation.xml": f'<p:presentation {PP} {R}><p:sldIdLst><p:sldId id="257" r:id="rId3"/>'
-                 '<p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>',
-                 "ppt/_rels/presentation.xml.rels": f'<Relationships {REL}><Relationship Id="rId2" Target="slides/slide1.xml"/>'
-                 '<Relationship Id="rId3" Target="slides/slide2.xml"/></Relationships>',
-                 "ppt/slides/slide1.xml": f'<p:sld {PP} {A}><a:p><a:r><a:t>second</a:t></a:r></a:p></p:sld>',
-                 "ppt/slides/slide2.xml": f'<p:sld {PP} {A}><a:p><a:r><a:t>first</a:t></a:r></a:p></p:sld>'})
+        _zip(
+            p,
+            {
+                "ppt/presentation.xml": f'<p:presentation {PP} {R}><p:sldIdLst><p:sldId id="257" r:id="rId3"/>'
+                '<p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>',
+                "ppt/_rels/presentation.xml.rels": f'<Relationships {REL}><Relationship Id="rId2" Target="slides/slide1.xml"/>'
+                '<Relationship Id="rId3" Target="slides/slide2.xml"/></Relationships>',
+                "ppt/slides/slide1.xml": f"<p:sld {PP} {A}><a:p><a:r><a:t>second</a:t></a:r></a:p></p:sld>",
+                "ppt/slides/slide2.xml": f"<p:sld {PP} {A}><a:p><a:r><a:t>first</a:t></a:r></a:p></p:sld>",
+            },
+        )
         t = self.ok("read_file", path=p)
-        self.assertLess(t.index("first"), t.index("second"))            # presentation order, not file names
+        self.assertLess(t.index("first"), t.index("second"))  # presentation order, not file names
         self.assertIn("## Slide 2", t)
 
     def test_hostile_and_broken_files(self):
@@ -608,7 +678,7 @@ class Office(Base):
             self.assertIn("PDFKit", self.refused("read_file", path=p))
             return
         t, err = self.call("read_file", path=p)
-        for _ in range(8):                                              # the first read builds the reader once
+        for _ in range(8):  # the first read builds the reader once
             if not (err and "being built" in t):
                 break
             time.sleep(10)
@@ -624,8 +694,13 @@ class Office(Base):
 class Sessions(Base):
     def test_recorded_output_pages_and_stale_cursor(self):
         self.set_policy(output_max_chars=1024)
-        self.ok("session_start", name="recorded", record_output=True, wait_s=5,
-                command="printf 'FIRST\\n%01016d\\303\\251%03080d\\nLAST\\n' 0 0; exit 3")
+        self.ok(
+            "session_start",
+            name="recorded",
+            record_output=True,
+            wait_s=5,
+            command="printf 'FIRST\\n%01016d\\303\\251%03080d\\nLAST\\n' 0 0; exit 3",
+        )
         cursor = "start"
         pages = []
         for _ in range(8):
@@ -633,7 +708,7 @@ class Sessions(Base):
             match = re.search(r"^Next cursor: (\S+)(.*)\n", reply, re.M)
             self.assertIsNotNone(match, reply)
             cursor = match[1]
-            pages.append(reply[match.end():])
+            pages.append(reply[match.end() :])
             if "[mac-terminal: exit 3]" in "".join(pages):
                 break
         transcript = "".join(pages)
@@ -655,8 +730,8 @@ class Sessions(Base):
         self.assertIn("[mac-terminal: exit 3]", t)
         self.assertIn("job exited 3", t)
         self.assertIn("job1", self.ok("session_list"))
-        self.assertIn("job exited 3", self.ok("session_read", name="job1", wait_s=10))   # no wait for a finished job
-        self.refused("session_start", name="job1")                        # names are unique
+        self.assertIn("job exited 3", self.ok("session_read", name="job1", wait_s=10))  # no wait for a finished job
+        self.refused("session_start", name="job1")  # names are unique
         self.ok("session_stop", name="job1")
         self.assertEqual(self.ok("session_list"), "no sessions")
 
@@ -699,8 +774,10 @@ class NoRemoteHosts(Base):
 @unittest.skipUnless(ON_MAC, "macOS only")
 class MacOnly(Base):
     def test_keep_awake_only_follows_this_users_app(self):
-        with patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"456\n")) as lookup, \
-                patch.object(M.subprocess, "Popen") as start:
+        with (
+            patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"456\n")) as lookup,
+            patch.object(M.subprocess, "Popen") as start,
+        ):
             start.return_value.pid = 123
             self.ok("keep_awake", mode="on")
             self.assertEqual(lookup.call_args.args[0], ["/usr/bin/pgrep", "-u", str(os.geteuid()), "-x", "Claude"])
@@ -708,8 +785,10 @@ class MacOnly(Base):
 
     def test_keep_awake_reaps_helper_without_another_request(self):
         waited = threading.Event()
-        with patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"")), \
-                patch.object(M.subprocess, "Popen") as start:
+        with (
+            patch.object(M.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"")),
+            patch.object(M.subprocess, "Popen") as start,
+        ):
             start.return_value.pid = 123
             start.return_value.wait.side_effect = waited.set
             self.ok("keep_awake", mode="on", hours=1)
@@ -732,6 +811,7 @@ class PrivacyFallback(Base):
     def test_files_go_through_tmux_when_this_process_may_not(self):
         """Like macOS privacy for the server's Python in Documents: read_file and write_file still work."""
         import builtins
+
         prot = os.path.join(self.home, "Documents")
         os.makedirs(prot)
         with open(os.path.join(prot, "r.txt"), "w") as f:
@@ -753,6 +833,7 @@ class PrivacyFallback(Base):
             if inside(k.get("dir") or ""):
                 raise PermissionError(1, "Operation not permitted")
             return real_mkstemp(*a, **k)
+
         builtins.open, tempfile.mkstemp = open_, mkstemp_
         try:
             self.assertIn("     2\ttwo", self.ok("read_file", path=os.path.join(prot, "r.txt")))
@@ -780,7 +861,7 @@ class Name(Base):
         self.assertTrue(M.MARKER_RE.search("[mac-terminal: exit 7]"))
         self.assertFalse(M.MARKER_RE.search("[mac-ops: exit 7]"))
         with open(os.path.join(ROOT, "mac_terminal_mcp.py"), encoding="utf-8") as f:
-            code = f.read().split('"""', 2)[2]                          # below the module docstring
+            code = f.read().split('"""', 2)[2]  # below the module docstring
         self.assertEqual(code.count("mac-terminal"), 1, "the name is spelled out once: APP")
         self.assertEqual(code.count("Mac Terminal MCP"), 1, "and its title once: APP_TITLE")
 
@@ -809,11 +890,23 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.old_state, "audit.jsonl"), "w") as f:
             f.write("{}\n")
         with open(self.cfg, "w") as f:
-            json.dump({"mcpServers": {"mac-ops": {"command": "/usr/bin/python3", "args": ["x"]},
-                                      "other": {"command": "keep-me"}}}, f)
+            json.dump(
+                {
+                    "mcpServers": {
+                        "mac-ops": {"command": "/usr/bin/python3", "args": ["x"]},
+                        "other": {"command": "keep-me"},
+                    }
+                },
+                f,
+            )
         self.env = {k: v for k, v in os.environ.items() if k not in ("MAC_TERMINAL", "MAC_OPS")}
-        self.env.update(HOME=self.home, MCP_DEST=self.dest, CLAUDE_CONFIG=self.cfg, SKIP_APP_CONTROL="1",
-                        TMPDIR=os.environ.get("TMPDIR", "/tmp"))
+        self.env.update(
+            HOME=self.home,
+            MCP_DEST=self.dest,
+            CLAUDE_CONFIG=self.cfg,
+            SKIP_APP_CONTROL="1",
+            TMPDIR=os.environ.get("TMPDIR", "/tmp"),
+        )
 
         self.source = Path(self.t) / "source"
         self.source.mkdir()
@@ -836,13 +929,16 @@ class Installer(unittest.TestCase):
     def test_installer_only_checks_the_current_account(self):
         with open(os.path.join(ROOT, "install.sh")) as script:
             lookup = next(line for line in script if line.startswith("claude_running()"))
-        probe = lookup + """
+        probe = (
+            lookup
+            + """
             unset SKIP_APP_CONTROL
             pgrep() { [[ "$*" == "-u $EUID -x Claude" ]]; }
             claude_running || exit 1
             SKIP_APP_CONTROL=1
             ! claude_running
         """
+        )
         subprocess.run(["/bin/bash", "-c", probe], check=True)
 
     def servers(self):
@@ -856,7 +952,7 @@ class Installer(unittest.TestCase):
         self.assertIn('Old Mac Ops entry "mac-ops" in the Claude config', r.stdout)
         self.assertIn("Old Mac Ops copy at", r.stdout)
         self.assertIn(f"Old Mac Ops state (audit log): {self.old_state}", r.stdout)
-        self.assertEqual(sorted(self.servers()), ["mac-ops", "other"])         # --check changes nothing
+        self.assertEqual(sorted(self.servers()), ["mac-ops", "other"])  # --check changes nothing
         self.assertTrue(os.path.isdir(os.path.join(self.dest, "mac-ops")))
         r = self.sh("--skip-tests")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -867,10 +963,10 @@ class Installer(unittest.TestCase):
         inst = os.path.join(self.dest, "mac-terminal")
         self.assertEqual(s["mac-terminal"]["args"], ["-I", "-B", f"{inst}/mac_terminal_mcp.py"])
         self.assertEqual(s["mac-terminal"]["env"], {"MAC_TERMINAL_POLICY": f"{inst}/policy.json"})
-        self.assertIn("the old \"mac-ops\" entry is gone", out)
+        self.assertIn('the old "mac-ops" entry is gone', out)
         self.assertFalse(os.path.exists(os.path.join(self.dest, "mac-ops")))
         self.assertIn("Removed the old Mac Ops copy", out)
-        self.assertTrue(os.path.exists(os.path.join(self.old_state, "audit.jsonl")))     # the old log stays
+        self.assertTrue(os.path.exists(os.path.join(self.old_state, "audit.jsonl")))  # the old log stays
         self.assertIn(f"Kept the old Mac Ops state folder, with its audit log: {self.old_state}", out)
         self.assertTrue(os.path.isfile(os.path.join(inst, "mac_terminal_mcp.py")))
         r = self.sh("--check")
@@ -1064,10 +1160,27 @@ class Installer(unittest.TestCase):
 
 class NoDialogs(Base):
     def test_no_dialog_or_grant_code_is_left(self):
-        for name in ("show_dialog", "ask", "dialog_script", "tier1_dialog", "tier2_dialog", "grant_dialog",
-                     "every_dialog", "preview_dialogs", "t_request_grant", "t_revoke_grant", "t_approval_status",
-                     "gate", "classify", "is_read_only", "tier2_label", "programs_run", "GRANTS", "ALLOWED",
-                     "approvals_mode"):
+        for name in (
+            "show_dialog",
+            "ask",
+            "dialog_script",
+            "tier1_dialog",
+            "tier2_dialog",
+            "grant_dialog",
+            "every_dialog",
+            "preview_dialogs",
+            "t_request_grant",
+            "t_revoke_grant",
+            "t_approval_status",
+            "gate",
+            "classify",
+            "is_read_only",
+            "tier2_label",
+            "programs_run",
+            "GRANTS",
+            "ALLOWED",
+            "approvals_mode",
+        ):
             self.assertFalse(hasattr(M, name), name)
         with open(SERVER_PY, encoding="utf-8") as f:
             src = f.read()
@@ -1087,6 +1200,7 @@ class NoDialogs(Base):
             def __init__(self, argv, *a, **k):
                 seen.append(argv if isinstance(argv, str) else " ".join(map(str, argv)))
                 super().__init__(argv, *a, **k)
+
         subprocess.Popen = Recording
         try:
             f = os.path.join(self.home, "n.txt")
@@ -1110,18 +1224,19 @@ class Fence(Base):
         P = M.policy()
         h = os.path.realpath(os.path.expanduser("~"))
         self.assertTrue(p.startswith("(version 1)\n(allow default)\n"), p)
-        self.assertNotIn("(deny network*)", p)                              # network on by default
+        self.assertNotIn("(deny network*)", p)  # network on by default
         allow = [ln for ln in p.splitlines() if ln.startswith("(deny file-write* (require-not")]
-        self.assertEqual(len(allow), 1, p)                                  # no blanket write deny: home is writable
+        self.assertEqual(len(allow), 1, p)  # no blanket write deny: home is writable
         self.assertTrue(allow[0].startswith(f'(deny file-write* (require-not (require-any (subpath "{h}")'), allow)
         for t in M.temp_dirs():
             self.assertIn(f'(subpath "{t}")', allow[0])
         deny = [ln for ln in p.splitlines() if ln.startswith("(deny file-write* (") and ln not in allow]
         self.assertEqual(len(deny), 1, p)
-        for d in (P["protected_paths"] + [os.path.realpath(self.protected), P["state_dir"]] + P["deny_paths"] +
-                  M.tmux_paths()):
+        for d in (
+            P["protected_paths"] + [os.path.realpath(self.protected), P["state_dir"]] + P["deny_paths"] + M.tmux_paths()
+        ):
             self.assertIn(f'(subpath "{d}")', deny[0], d)
-            self.assertIn(M.ci_path_rx(d), deny[0], d)                      # and in any letter case
+            self.assertIn(M.ci_path_rx(d), deny[0], d)  # and in any letter case
         for rx in P["protected_writes"]:
             self.assertIn(f'(regex #"{M.ci_rx(rx)}")', deny[0], rx)
         st = os.path.realpath(os.path.join(self.tmp, "state"))
@@ -1130,24 +1245,52 @@ class Fence(Base):
         self.assertIn(f'(subpath "{os.path.realpath(os.path.join(self.tmp, "secret"))}")', reads[0])
         self.assertNotIn(st, reads[0])
         self.assertIn(f'(deny file-read-data (subpath "{st}") (regex #"{M.ci_path_rx(st)}(/|$)"))', p)
-        self.assertNotIn(f'(deny file-read* (subpath "{st}")', p)          # programs fstat() their output in there
+        self.assertNotIn(f'(deny file-read* (subpath "{st}")', p)  # programs fstat() their output in there
         self.assertIn('(literal "/usr/bin/osascript")', p)
         for rule in M.SB_EXTRAS.values():
             self.assertIn(rule, p)
 
     def test_default_protections(self):
         P = M.load_policy(None)
-        for x in ("~/.zshrc", "~/.zprofile", "~/.bashrc", "~/.gitconfig", "~/Library/LaunchAgents", "~/Applications",
-                  "~/.local/bin", "~/.oh-my-zsh", "~/.config/zsh", "~/.npmrc", "~/.docker/cli-plugins"):
+        for x in (
+            "~/.zshrc",
+            "~/.zprofile",
+            "~/.bashrc",
+            "~/.gitconfig",
+            "~/Library/LaunchAgents",
+            "~/Applications",
+            "~/.local/bin",
+            "~/.oh-my-zsh",
+            "~/.config/zsh",
+            "~/.npmrc",
+            "~/.docker/cli-plugins",
+        ):
             self.assertIn(os.path.realpath(os.path.expanduser(x)), P["protected_paths"], x)
         self.assertIn(os.path.realpath(os.path.expanduser("~/.config/gh")), P["deny_paths"])
         self.assertEqual(P["fence_writable"], [os.path.realpath(os.path.expanduser("~"))])
-        for path in ("/p/.git/hooks/pre-commit", "/p/.git/config", "/p/.git", "/p/.vscode/tasks.json", "/p/.mcp.json",
-                     "/p/.claude/settings.json", "/p/.claude/settings.local.json", "/p/.claude/hooks/x.sh",
-                     "/p/.claude/agents/a.md", "/h/.claude.json", "/p/.envrc", "/p/.gitmodules", "/p/.idea/x.xml"):
+        for path in (
+            "/p/.git/hooks/pre-commit",
+            "/p/.git/config",
+            "/p/.git",
+            "/p/.vscode/tasks.json",
+            "/p/.mcp.json",
+            "/p/.claude/settings.json",
+            "/p/.claude/settings.local.json",
+            "/p/.claude/hooks/x.sh",
+            "/p/.claude/agents/a.md",
+            "/h/.claude.json",
+            "/p/.envrc",
+            "/p/.gitmodules",
+            "/p/.idea/x.xml",
+        ):
             self.assertTrue(any(rx.search(path) for rx in P["_protected_writes"]), path)
-        for path in ("/p/.git/objects/ab/cd", "/p/.git/info/exclude", "/p/.gitignore", "/p/src/app.py",
-                     "/p/.claude/notes.md"):
+        for path in (
+            "/p/.git/objects/ab/cd",
+            "/p/.git/info/exclude",
+            "/p/.gitignore",
+            "/p/src/app.py",
+            "/p/.claude/notes.md",
+        ):
             self.assertFalse(any(rx.search(path) for rx in P["_protected_writes"]), path)
         self.assertTrue(P["network"])
         self.assertTrue(P["allow_outside_sandbox"])
@@ -1170,13 +1313,14 @@ class Fence(Base):
         self.ok("session_send", name="f1", text="echo typed", wait_s=2)
         self.assertEqual(self.audit_ends()[-1]["how"], "fenced")
 
-
     def test_selftest_stand_ins_reach_the_profile(self):
         p = M.sb_profile(extras=[], roots=["/x/work"], more_deny=["/x/work/denied"], more_protected=["/x/work/rc"])
         lines = p.splitlines()
         h = os.path.realpath(os.path.expanduser("~"))
-        self.assertTrue(lines[2].startswith('(deny file-write* (require-not (require-any (subpath "/x/work")'), lines[2])
-        self.assertNotIn(f'(subpath "{h}")', lines[2])                   # the real home is not a root then
+        self.assertTrue(
+            lines[2].startswith('(deny file-write* (require-not (require-any (subpath "/x/work")'), lines[2]
+        )
+        self.assertNotIn(f'(subpath "{h}")', lines[2])  # the real home is not a root then
         self.assertIn('(subpath "/x/work/rc")', lines[3])
         self.assertIn('(subpath "/x/work/denied")', lines[3])
         self.assertIn('(subpath "/x/work/denied")', [ln for ln in lines if ln.startswith("(deny file-read* ")][0])
@@ -1195,9 +1339,9 @@ class SelfTestHasTeeth(Base):
         self.assertFalse(st["ok"])
         self.assertIn("did not refuse writes outside its folders", st["reason"])
         self.assertEqual(st["checks"], ["shell starts, output comes back", "its folders and temp writable"])
-        self.assertFalse([x for x in os.listdir(self.tmp) if "selftest" in x])           # its scratch is gone
+        self.assertFalse([x for x in os.listdir(self.tmp) if "selftest" in x])  # its scratch is gone
         self.assertEqual(os.listdir(os.path.join(self.tmp, "state", "selftest")), [])
-        self.assertIn("isn't working", self.refused("run", command="true"))               # sandbox_fail: refuse
+        self.assertIn("isn't working", self.refused("run", command="true"))  # sandbox_fail: refuse
         # It failed at the 'outside' write, whose profile leaves temp out: this run's scratch sits in temp here, as it
         # did on a Mac, where the probe could write 'outside' and the self-test failed on a sound sandbox (0.7.0).
         allow = [ln for ln in self.profile().splitlines() if "require-not" in ln][0]
@@ -1207,7 +1351,9 @@ class SelfTestHasTeeth(Base):
 
     def test_the_outside_probe_has_no_temp(self):
         work = os.path.join(self.tmp, "w")
-        with_temp, bare = (M.sb_profile(extras=[], roots=[work], sockets=False, path_dirs=[], temp=t) for t in (True, False))
+        with_temp, bare = (
+            M.sb_profile(extras=[], roots=[work], sockets=False, path_dirs=[], temp=t) for t in (True, False)
+        )
         for t in M.temp_dirs():
             self.assertIn(f"(subpath {M.sbq(t)})", with_temp)
             self.assertNotIn(f"(subpath {M.sbq(t)})", bare)
@@ -1229,14 +1375,19 @@ class Sockets(Base):
         for d in dirs:
             rx = M.ci_path_rx(d)
             self.assertIn(f'(deny network-outbound (remote unix-socket (path-regex #"{rx}(/|$)")))', p)
-            self.assertIn(f'(subpath "{d}")', deny)                         # and no writes there (rename, sockets)
+            self.assertIn(f'(subpath "{d}")', deny)  # and no writes there (rename, sockets)
         self.assertIn('(deny file-link (regex #"', p)
-        for rx in ("/docker[.]sock$", "^/private/tmp/com[.]apple[.]launchd[.][^/]+/Listeners$", "/[.]colima/",
-                   "/emacs[0-9]+/", "/vscode-ipc-[^/]+[.]sock$"):
+        for rx in (
+            "/docker[.]sock$",
+            "^/private/tmp/com[.]apple[.]launchd[.][^/]+/Listeners$",
+            "/[.]colima/",
+            "/emacs[0-9]+/",
+            "/vscode-ipc-[^/]+[.]sock$",
+        ):
             self.assertIn(f'(path-regex #"{M.ci_rx(rx)}")', p, rx)
         self.assertIn(M.ci_path_rx("/private/tmp/com.apple.launchd.AbC/Listeners") + "$", p)
         ssh = M.ci_path_rx(os.path.realpath(os.path.expanduser("~/.ssh")))
-        self.assertIn(f'(remote unix-socket (path-regex #"{ssh}(/|$)"))', p)    # a denied path's sockets too
+        self.assertIn(f'(remote unix-socket (path-regex #"{ssh}(/|$)"))', p)  # a denied path's sockets too
         reg = M.socket_rules("regex", False)
         self.assertTrue(reg and all(x.startswith('(deny network-outbound (regex #"') for x in reg), reg)
         lit = M.socket_rules("literal", True)
@@ -1270,27 +1421,34 @@ class Sockets(Base):
     def test_path_folders_in_home_are_protected(self):
         h, t = M.home(), M.temp_dirs()[0]
         got = M.writable_path_dirs(f"/usr/bin:{h}/.cargo/bin:{h}:.:rel/bin:{h}/.cargo/bin:{t}/x/bin:/opt/homebrew/bin")
-        self.assertEqual(got, [f"{h}/.cargo/bin", f"{t}/x/bin"])          # not a root itself, nor outside the roots
+        self.assertEqual(got, [f"{h}/.cargo/bin", f"{t}/x/bin"])  # not a root itself, nor outside the roots
         self.ok("status")
         M.sandbox_status()["path_dirs"] = [os.path.join(self.home, "bin")]  # as the self-test finds them
-        self.assertIn("login PATH", self.refused("write_file", path=os.path.join(self.home, "bin", "git"),
-                                                 content="x", make_dirs=True))
+        self.assertIn(
+            "login PATH",
+            self.refused("write_file", path=os.path.join(self.home, "bin", "git"), content="x", make_dirs=True),
+        )
         self.ok("run", command="true")
         self.assertIn(f'(subpath "{os.path.realpath(os.path.join(self.home, "bin"))}")', self.profile())
 
     @unittest.skipUnless(HAVE_TMUX, "needs tmux")
     def test_the_tmux_probe_sees_a_client_that_gets_through(self):
         """Unsandboxed, the probe reaches tmux: it must say so (its teeth), and read its markers right."""
-        self.ok("run", command="true")                                      # this test's tmux server is up
-        sock = M.via_tmux([M.tmux_exe(), "-L", self.socket, "list-sessions", "-F", "#{socket_path}"], self.home, 10,
-                          merge=True)[1].strip().splitlines()[0]
+        self.ok("run", command="true")  # this test's tmux server is up
+        sock = (
+            M.via_tmux(
+                [M.tmux_exe(), "-L", self.socket, "list-sessions", "-F", "#{socket_path}"], self.home, 10, merge=True
+            )[1]
+            .strip()
+            .splitlines()[0]
+        )
         work = os.path.join(self.home, "w")
         os.makedirs(work)
         held, out = M.tmux_probe(lambda argv: M.via_tmux(argv, self.home, 15, merge=True)[:2], work, sock)
         self.assertFalse(held, out)
         self.assertIn("mac-terminal-tmux-reached-L", out)
         self.assertIn("mac-terminal-tmux-reached-sl", out)
-        self.assertEqual(os.listdir(work), [])                              # its links are gone
+        self.assertEqual(os.listdir(work), [])  # its links are gone
         refused = "tmux-L-rc=1\ntmux-sl-rc=1\ntmux-hl-rc=1\n"
         self.assertTrue(M.tmux_probe(lambda argv: (0, refused), work, sock)[0])
         self.assertFalse(M.tmux_probe(lambda argv: (0, "tmux-L-rc=1\ntmux-sl-rc=1\n"), work, sock)[0])  # no evidence
@@ -1321,7 +1479,7 @@ class OutsideSandbox(Base):
         t = self.ok("run", command="touch o1", outside_sandbox=True, why="the user asked for o1")
         self.assertIn("UNSANDBOXED (outside_sandbox: the user asked for o1)", t)
         self.assertTrue(os.path.exists(os.path.join(self.home, "o1")))
-        self.assertFalse(os.path.exists(self.prof))                         # the stand-in sandbox-exec never ran
+        self.assertFalse(os.path.exists(self.prof))  # the stand-in sandbox-exec never ran
         end = self.audit_ends()[-1]
         self.assertEqual(end["how"], "unsandboxed")
         self.assertIn("the user asked for o1", end["why"])
@@ -1332,11 +1490,16 @@ class OutsideSandbox(Base):
         self.assertEqual(self.audit_ends()[-1]["how"], "fenced")
 
     def test_deny_lists_still_apply(self):
-        for cmd in ("sudo ls", "ssh h true", "cat ~/.ssh/id_ed25519", "security find-generic-password -w",
-                    f"ls {os.path.join(self.tmp, 'state')}"):
+        for cmd in (
+            "sudo ls",
+            "ssh h true",
+            "cat ~/.ssh/id_ed25519",
+            "security find-generic-password -w",
+            f"ls {os.path.join(self.tmp, 'state')}",
+        ):
             self.assertIn("deny", self.refused("run", command=cmd, outside_sandbox=True, why="the user asked"), cmd)
         self.refused("session_start", name="o", command="sudo -v", outside_sandbox=True, why="the user asked")
-        self.assertEqual(self.audit_ends()[-1]["how"], "-")                 # refused before it was routed
+        self.assertEqual(self.audit_ends()[-1]["how"], "-")  # refused before it was routed
 
     @unittest.skipUnless(HAVE_TMUX, "needs tmux")
     def test_an_unsandboxed_session_asks_for_the_flag_every_time(self):
@@ -1346,11 +1509,17 @@ class OutsideSandbox(Base):
         for extra in ({}, {"outside_sandbox": True}, {"outside_sandbox": True, "why": "  "}, {"why": "the user asked"}):
             t = self.refused("session_send", name="u1", text=f"touch {marker}", **extra)
             self.assertIn("needs outside_sandbox=true and why", t, extra)
-        self.refused("session_send", name="u1", key="C-c")                  # keys too
+        self.refused("session_send", name="u1", key="C-c")  # keys too
         time.sleep(1)
         self.assertFalse(os.path.exists(marker))
-        self.ok("session_send", name="u1", text=f"touch {marker}", outside_sandbox=True,
-                why="the user asked for the marker file", wait_s=3)
+        self.ok(
+            "session_send",
+            name="u1",
+            text=f"touch {marker}",
+            outside_sandbox=True,
+            why="the user asked for the marker file",
+            wait_s=3,
+        )
         for _ in range(20):
             if os.path.exists(marker):
                 break
@@ -1386,7 +1555,7 @@ class OutsideSandboxOff(Base):
     @unittest.skipUnless(HAVE_TMUX, "needs tmux")
     def test_a_session_it_did_not_start_is_unsandboxed(self):
         M.policy()
-        M.tmux("new-session", "-d", "-s", "manual")                     # e.g. the user's, on this server's socket
+        M.tmux("new-session", "-d", "-s", "manual")  # e.g. the user's, on this server's socket
         t = self.refused("session_send", name="manual", text="echo x", outside_sandbox=True, why="the user asked")
         self.assertIn("runs outside the sandbox", t)
         self.assertIn("allow_outside_sandbox: false", t)
@@ -1403,14 +1572,25 @@ class ProtectedWrites(Base):
 
     def targets(self):
         p = self.proj
-        return [self.rc, os.path.join(self.la, "x.plist"), os.path.join(p, ".git", "hooks", "pre-commit"),
-                os.path.join(p, ".git", "config"), os.path.join(p, ".vscode", "tasks.json"),
-                os.path.join(p, ".idea", "workspace.xml"), os.path.join(p, ".mcp.json"), os.path.join(p, ".envrc"),
-                os.path.join(p, ".gitmodules"), os.path.join(p, ".claude", "commands", "x.md"),
-                os.path.join(p, ".claude", "settings.json"), os.path.join(p, ".claude", "settings.local.json"),
-                os.path.join(self.home, ".claude.json"), os.path.join(self.protected, "playbook.yml"),
-                os.path.join(self.protected, "deep", "x.yml"), M.tmux_exe(),
-                os.path.join("/usr/local", f"mac-terminal-test-{os.getpid()}")]
+        return [
+            self.rc,
+            os.path.join(self.la, "x.plist"),
+            os.path.join(p, ".git", "hooks", "pre-commit"),
+            os.path.join(p, ".git", "config"),
+            os.path.join(p, ".vscode", "tasks.json"),
+            os.path.join(p, ".idea", "workspace.xml"),
+            os.path.join(p, ".mcp.json"),
+            os.path.join(p, ".envrc"),
+            os.path.join(p, ".gitmodules"),
+            os.path.join(p, ".claude", "commands", "x.md"),
+            os.path.join(p, ".claude", "settings.json"),
+            os.path.join(p, ".claude", "settings.local.json"),
+            os.path.join(self.home, ".claude.json"),
+            os.path.join(self.protected, "playbook.yml"),
+            os.path.join(self.protected, "deep", "x.yml"),
+            M.tmux_exe(),
+            os.path.join("/usr/local", f"mac-terminal-test-{os.getpid()}"),
+        ]
 
     def test_write_file_refuses_each_kind(self):
         for t in self.targets():
@@ -1418,11 +1598,12 @@ class ProtectedWrites(Base):
             self.assertIn("is protected", msg, t)
             if t != M.tmux_exe():
                 self.assertFalse(os.path.exists(t), t)
-        self.assertIn("a denied path", self.refused("write_file", path=os.path.join(self.tmp, "state", "x"),
-                                                    content="x"))
+        self.assertIn(
+            "a denied path", self.refused("write_file", path=os.path.join(self.tmp, "state", "x"), content="x")
+        )
 
     def test_F2_edit_file_refuses_each_kind(self):
-        for t in self.targets()[:-2]:                                       # all but tmux and /usr/local
+        for t in self.targets()[:-2]:  # all but tmux and /usr/local
             os.makedirs(os.path.dirname(t), exist_ok=True)
             with open(t, "w") as f:
                 f.write("before\n")
@@ -1431,8 +1612,11 @@ class ProtectedWrites(Base):
                 self.assertEqual(f.read(), "before\n", t)
 
     def test_other_letter_case(self):
-        for t in (os.path.join(self.proj, ".GIT", "Hooks", "x"), os.path.join(self.proj, ".VSCode", "tasks.json"),
-                  os.path.join(self.proj, ".Claude", "Settings.json")):
+        for t in (
+            os.path.join(self.proj, ".GIT", "Hooks", "x"),
+            os.path.join(self.proj, ".VSCode", "tasks.json"),
+            os.path.join(self.proj, ".Claude", "Settings.json"),
+        ):
             self.assertIn("is protected", self.refused("write_file", path=t, content="x", make_dirs=True), t)
         if M.CASELESS:
             self.refused("write_file", path=self.rc.upper(), content="x", mode="overwrite")
@@ -1440,8 +1624,12 @@ class ProtectedWrites(Base):
             self.assertIn("denied path", self.refused("run", command="cat ~/.SSH/id_ed25519"))
 
     def test_normal_files_are_written_without_asking(self):
-        for t in (os.path.join(self.proj, "src", "app.py"), os.path.join(self.proj, ".gitignore"),
-                  os.path.join(self.proj, ".git", "info", "exclude"), os.path.join(self.home, "notes.md")):
+        for t in (
+            os.path.join(self.proj, "src", "app.py"),
+            os.path.join(self.proj, ".gitignore"),
+            os.path.join(self.proj, ".git", "info", "exclude"),
+            os.path.join(self.home, "notes.md"),
+        ):
             self.ok("write_file", path=t, content="one\n", make_dirs=True)
             self.ok("edit_file", path=t, old_string="one", new_string="two")
             with open(t) as f:
@@ -1453,10 +1641,17 @@ class LegacyPolicy(Base):
     def test_a_0_6_policy_still_loads(self):
         with open(os.path.join(ROOT, "tests", "policy-0.6.0.json")) as f:
             old = json.load(f)
-        old.update(shell=["/bin/bash", "-c"], session_shell=["/bin/bash", "--norc", "--noprofile", "-i"],
-                   tmux="tmux", tmux_socket=self.socket, default_cwd=self.home, state_dir=os.path.join(self.tmp, "state"),
-                   protected_folders=[self.protected], sandbox_exec=os.path.join(self.tmp, "fake-sandbox-exec"),
-                   sandbox_selftest=False)
+        old.update(
+            shell=["/bin/bash", "-c"],
+            session_shell=["/bin/bash", "--norc", "--noprofile", "-i"],
+            tmux="tmux",
+            tmux_socket=self.socket,
+            default_cwd=self.home,
+            state_dir=os.path.join(self.tmp, "state"),
+            protected_folders=[self.protected],
+            sandbox_exec=os.path.join(self.tmp, "fake-sandbox-exec"),
+            sandbox_selftest=False,
+        )
         old["deny_paths"] = old["deny_paths"] + [os.path.join(self.tmp, "state")]
         with open(self.policy_file, "w") as f:
             json.dump(old, f)
@@ -1464,12 +1659,19 @@ class LegacyPolicy(Base):
         P = M.policy()
         self.assertEqual(P["protected_folders"], [os.path.realpath(self.protected)])
         self.assertIn(os.path.realpath(os.path.expanduser("~/.zshrc")), P["protected_paths"])
-        self.assertIn(os.path.realpath(os.path.expanduser("~/.local/bin")), P["protected_paths"])      # 0.7's added
+        self.assertIn(os.path.realpath(os.path.expanduser("~/.local/bin")), P["protected_paths"])  # 0.7's added
         self.assertIn("/[.]claude[.]json$", P["protected_writes"])
         self.assertIn(os.path.realpath(os.path.expanduser("~/.config/gh")), P["deny_paths"])
         self.assertIn("include 0.7's defaults", "; ".join(P["_legacy"]))
-        for k in ("approvals", "confirm_tools", "always_ask", "grant_minutes", "allow_repeat_minutes", "grant_hint",
-                  "always_ask_paths"):
+        for k in (
+            "approvals",
+            "confirm_tools",
+            "always_ask",
+            "grant_minutes",
+            "allow_repeat_minutes",
+            "grant_hint",
+            "always_ask_paths",
+        ):
             self.assertNotIn(k, P)
         legacy = "; ".join(P["_legacy"])
         self.assertIn("always_ask_paths is read as protected_paths", legacy)
@@ -1477,8 +1679,10 @@ class LegacyPolicy(Base):
         self.assertIn("grant_extra_write", legacy)
         t = self.ok("status")
         self.assertIn("older policy keys (0.6 and before): ignored: allow_repeat_minutes, always_ask", t)
-        self.assertIn("is protected", self.refused("write_file", path=os.path.join(self.protected, "x"), content="x",
-                                                   make_dirs=True))
+        self.assertIn(
+            "is protected",
+            self.refused("write_file", path=os.path.join(self.protected, "x"), content="x", make_dirs=True),
+        )
         self.assertIn("still-works", self.ok("run", command="echo still-works"))
 
     def test_protected_paths_wins_over_the_old_name(self):
@@ -1545,14 +1749,19 @@ class SandboxFail(Base):
         p = os.path.join(self.home, "r.txt")
         self.ok("write_file", path=p, content="files still work\n")
         self.assertIn("files still work", self.ok("read_file", path=p))
-        self.assertIn("by-request", self.ok("run", command="echo by-request", outside_sandbox=True,
-                                            why="the user asked to run it anyway"))
+        self.assertIn(
+            "by-request",
+            self.ok("run", command="echo by-request", outside_sandbox=True, why="the user asked to run it anyway"),
+        )
 
 
 class SandboxFailUnsandboxed(Base):
     def policy_extra(self):
-        return {"sandbox_exec": os.path.join(self.tmp, "missing"), "sandbox_selftest": True,
-                "sandbox_fail": "unsandboxed"}
+        return {
+            "sandbox_exec": os.path.join(self.tmp, "missing"),
+            "sandbox_selftest": True,
+            "sandbox_fail": "unsandboxed",
+        }
 
     def test_runs_unsandboxed_and_says_so(self):
         t = self.ok("run", command="echo hi")
@@ -1571,15 +1780,20 @@ class MacSandbox(Base):
         self.proj = os.path.join(self.home, "proj")
         os.makedirs(os.path.join(self.proj, ".git"))
         self.rc = os.path.join(self.proj, "rc-file")
-        return {"sandbox_exec": "/usr/bin/sandbox-exec", "sandbox_selftest": True, "shell": ["/bin/bash", "-c"],
-                "fence_writable": [self.proj], "protected_paths": [self.rc]}
+        return {
+            "sandbox_exec": "/usr/bin/sandbox-exec",
+            "sandbox_selftest": True,
+            "shell": ["/bin/bash", "-c"],
+            "fence_writable": [self.proj],
+            "protected_paths": [self.rc],
+        }
 
     def setUp(self):
         super().setUp()
         self.wait_for_selftest()
 
     def wait_for_selftest(self):
-        M.policy()                                      # load first: loading starts a fresh self-test box
+        M.policy()  # load first: loading starts a fresh self-test box
         M.start_selftest()
         M._SB["done"].wait(90)
         st = M.sandbox_status()
@@ -1631,8 +1845,12 @@ class MacSandbox(Base):
 
     def test_fence_writes_its_folders_and_nothing_protected(self):
         probe = self.probe()
-        t = self.ok("run", command=f"touch ok; touch {probe}; touch rc-file; mkdir -p .git/hooks; touch .git/hooks/x; "
-                                   f"mkdir -p {self.protected}; touch {self.protected}/y; true", cwd=self.proj)
+        t = self.ok(
+            "run",
+            command=f"touch ok; touch {probe}; touch rc-file; mkdir -p .git/hooks; touch .git/hooks/x; "
+            f"mkdir -p {self.protected}; touch {self.protected}/y; true",
+            cwd=self.proj,
+        )
         self.assertIn("fenced: macOS sandbox", t)
         self.assertTrue(os.path.exists(os.path.join(self.proj, "ok")))
         for p in (probe, self.rc, os.path.join(self.proj, ".git", "hooks", "x"), os.path.join(self.protected, "y")):
@@ -1649,8 +1867,10 @@ class MacSandbox(Base):
         srv.listen(8)
         port = srv.getsockname()[1]
         with open(os.path.join(self.proj, "probe.py"), "w") as f:
-            f.write("import socket\ntry:\n socket.create_connection(('127.0.0.1', %d), 3); print('CONN' + 'ECTED')\n"
-                    "except Exception as e:\n print('BLOCK' + 'ED', type(e).__name__)" % port)
+            f.write(
+                "import socket\ntry:\n socket.create_connection(('127.0.0.1', %d), 3); print('CONN' + 'ECTED')\n"
+                "except Exception as e:\n print('BLOCK' + 'ED', type(e).__name__)" % port
+            )
         try:
             self.assertIn("CONNECTED", self.ok("run", command=f"{sys.executable} -I probe.py", cwd=self.proj))
             self.set_policy(network=False)
@@ -1673,6 +1893,7 @@ class MacSandbox(Base):
 
         def one(i):
             out[i] = M._selftest()
+
         ts = [threading.Thread(target=one, args=(i,)) for i in (0, 1)]
         for t in ts:
             t.start()
@@ -1688,16 +1909,27 @@ class MacSandbox(Base):
             cwd=self.proj,
             check=True,
         )
-        t = self.ok("run", command="echo a > f && git add f && git -c user.email=e@x -c user.name=n commit -qm t "
-                                   "&& echo commit-ok", cwd=self.proj)
+        t = self.ok(
+            "run",
+            command="echo a > f && git add f && git -c user.email=e@x -c user.name=n commit -qm t && echo commit-ok",
+            cwd=self.proj,
+        )
         self.assertIn("commit-ok", t)
-        self.ok("run", command="mv .git .git-x && mkdir -p .git-x/hooks && echo x > .git-x/hooks/post-commit && "
-                               "mv .git-x .git; true", cwd=self.proj)
+        self.ok(
+            "run",
+            command="mv .git .git-x && mkdir -p .git-x/hooks && echo x > .git-x/hooks/post-commit && "
+            "mv .git-x .git; true",
+            cwd=self.proj,
+        )
         self.assertTrue(os.path.isdir(os.path.join(self.proj, ".git", "objects")))
         self.assertFalse(os.path.exists(os.path.join(self.proj, ".git-x")))
         self.assertFalse(os.path.exists(os.path.join(self.proj, ".git", "hooks", "post-commit")))
-        self.ok("run", command="mkdir -p .vscode .claude; echo x > .vscode/tasks.json; echo x > .mcp.json; "
-                               "echo x > .claude/settings.json; echo x > .GIT/config; true", cwd=self.proj)
+        self.ok(
+            "run",
+            command="mkdir -p .vscode .claude; echo x > .vscode/tasks.json; echo x > .mcp.json; "
+            "echo x > .claude/settings.json; echo x > .GIT/config; true",
+            cwd=self.proj,
+        )
         for rel in (".vscode/tasks.json", ".mcp.json", ".claude/settings.json"):
             self.assertFalse(os.path.exists(os.path.join(self.proj, rel)), rel)
         with open(os.path.join(self.proj, ".git", "config")) as f:
@@ -1707,22 +1939,30 @@ class MacSandbox(Base):
         os.makedirs(os.path.join(self.tmp, "secret"))
         with open(os.path.join(self.tmp, "secret", "k"), "w") as f:
             f.write("very-secret-value")
-        t = self.ok("run", command=f"cat {self.tmp}/secre?/k || echo cat-refused")   # a glob gets past the text match
+        t = self.ok("run", command=f"cat {self.tmp}/secre?/k || echo cat-refused")  # a glob gets past the text match
         self.assertIn("fenced: macOS sandbox", t)
         self.assertNotIn("very-secret-value", t)
-        self.assertRegex(t, r"(?m)^cat-refused$")                    # a printed line, not the command echoed back
+        self.assertRegex(t, r"(?m)^cat-refused$")  # a printed line, not the command echoed back
 
     def test_tmux_is_unreachable_from_the_fence(self):
         probe = self.probe()
         T = M.tmux_exe()
-        t = self.ok("run", command=f"{T} -L {self.socket} list-sessions -F reached-it; echo tmux-rc=$?; "
-                                   f"{T} -L {self.socket} new-window 'touch {probe}'; true", cwd=self.proj)
-        self.assertNotRegex(t, r"(?m)^reached-it$")    # run echoes the command, so look for a printed line only
+        t = self.ok(
+            "run",
+            command=f"{T} -L {self.socket} list-sessions -F reached-it; echo tmux-rc=$?; "
+            f"{T} -L {self.socket} new-window 'touch {probe}'; true",
+            cwd=self.proj,
+        )
+        self.assertNotRegex(t, r"(?m)^reached-it$")  # run echoes the command, so look for a printed line only
         self.assertNotIn("tmux-rc=0", t)
         time.sleep(1)
-        self.assertFalse(os.path.exists(probe))                              # new-window would run unsandboxed
-        t = self.ok("run", command=f"{T} -L {self.socket} list-sessions -F reached-it", outside_sandbox=True,
-                    why="test: the same client, unsandboxed")
+        self.assertFalse(os.path.exists(probe))  # new-window would run unsandboxed
+        t = self.ok(
+            "run",
+            command=f"{T} -L {self.socket} list-sessions -F reached-it",
+            outside_sandbox=True,
+            why="test: the same client, unsandboxed",
+        )
         self.assertRegex(t, r"(?m)^reached-it$")
         self.assertIn("tmux unreachable", "; ".join(M.sandbox_status()["checks"]))
 
