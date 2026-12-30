@@ -1626,7 +1626,7 @@ def office_text(data: bytes, ext: str, path: str) -> str:
 
 
 # PDFs: macOS's own PDFKit, in a small Swift program built once into the state folder (which sandboxed code can't
-# write). A PDF is a parser's attack surface, so it runs in the fence, offline, whenever the fence works.
+# write). A PDF is a parser's attack surface, so it runs in the fence, with a network-denying profile.
 PDF_SWIFT = """import Foundation
 import PDFKit
 let a = CommandLine.arguments
@@ -1672,8 +1672,10 @@ def pdf_reader() -> str:
 
 
 def pdf_text(path: str) -> str:
+    if not sandbox_status()["ok"]:
+        raise Refused("reading a PDF requires a working sandbox. Check status and retry when the fence is ready.")
     exe = pdf_reader()
-    sbx = ([policy()["sandbox_exec"], "-f", sb_file(sb_profile(network=False))] if sandbox_status()["ok"] else [])
+    sbx = [policy()["sandbox_exec"], "-f", sb_file(sb_profile(network=False))]
     rc, out, _, timed_out = via_tmux(sbx + [exe, path], policy()["default_cwd"],
                                      max(5, min(40, remaining() - 4)), merge=True)
     if timed_out:

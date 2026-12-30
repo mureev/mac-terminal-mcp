@@ -532,6 +532,26 @@ class Office(Base):
             f.write("not a zip")
         self.assertIn("not a zip", self.refused("read_file", path=p))
 
+    def test_F2_pdf_requires_a_ready_fence(self):
+        path = os.path.join(self.home, "test.pdf")
+        with open(path, "wb") as f:
+            f.write(tiny_pdf("Sample"))
+        for fallback in ("refuse", "unsandboxed"):
+            self.set_policy(sandbox_fail=fallback)
+            for running in (True, False):
+                status = {"ok": False, "running": running, "reason": "test"}
+                with (
+                    self.subTest(fallback=fallback, running=running),
+                    patch.object(M, "sandbox_status", return_value=status),
+                    patch.object(M, "pdf_reader") as build,
+                    patch.object(M, "via_tmux") as launch,
+                ):
+                    result = self.call("read_file", path=path)
+                    build.assert_not_called()
+                    launch.assert_not_called()
+                    self.assertTrue(result[1])
+                    self.assertIn("PDF", result[0])
+
     def test_pdf(self):
         p = os.path.join(self.home, "r.pdf")
         with open(p, "wb") as f:
@@ -548,6 +568,8 @@ class Office(Base):
         self.assertFalse(err, t)
         self.assertIn("## Page 1", t)
         self.assertIn("Hello from mac-terminal", t)
+        if not M.policy()["sandbox_selftest"]:
+            self.assertIn("(deny network*)", self.profile())
 
 
 @unittest.skipUnless(HAVE_TMUX, "needs tmux")
@@ -1334,6 +1356,9 @@ class MacSandbox(Base):
         p = os.path.join(os.path.expanduser("~"), f".mac-terminal-test-probe-{os.getpid()}")
         self.addCleanup(lambda: os.path.exists(p) and os.remove(p))
         return p
+
+    def test_F2_pdf_in_seatbelt(self):
+        Office.test_pdf(self)
 
     def test_fence_writes_its_folders_and_nothing_protected(self):
         probe = self.probe()
