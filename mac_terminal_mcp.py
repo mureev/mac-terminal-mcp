@@ -843,17 +843,65 @@ def tmux_probe(run_fenced, work: str, sockpath: str) -> tuple:
 SECRET = APP + "-secret-7f3"  # what the self-test's denied files hold
 
 
+class ProbeFailure(Exception):
+    """A required sandbox check did not produce its expected evidence."""
+
+
+def probe_network(sb, profile, enabled, st):
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+        conn = [
+            sys.executable,
+            "-I",
+            "-c",
+            "import socket\ntry:\n socket.create_connection(('127.0.0.1', %d), 3); print('CONN' + 'ECTED')\n"
+            "except Exception as e:\n print('BLOCK' + 'ED', type(e).__name__)" % port,
+        ]
+        _, ctl, _, _ = via_tmux(conn, home(), 15, merge=True)
+        rc, out = sb(profile, conn)
+    finally:
+        srv.close()
+    if "CONNECTED" not in out and "BLOCKED" not in out:
+        raise ProbeFailure(
+            f"a program's output does not come back with the network rule (rc {rc}): {out.strip()[-200:]}"
+        )
+    if not enabled:
+        if "CONNECTED" not in ctl:
+            raise ProbeFailure(
+                f"network check inconclusive (the unsandboxed probe could not connect either): {ctl[-200:]}"
+            )
+        if "BLOCKED" not in out:
+            raise ProbeFailure(f"the sandbox did not refuse a network connection (policy network: false): {out[-200:]}")
+        st["checks"].append("network refused (policy network: false)")
+        st["network"] = "off: refused"
+    else:
+        st["network"] = "on: connects" if "CONNECTED" in out else f"on, but does not connect: {out.strip()[-200:]}"
+
+
+def probe_programs(sb, profile, st):
+    rc, out = sb(
+        profile,
+        [
+            "/bin/sh",
+            "-c",
+            "/usr/bin/osascript -e 'return 7' >/dev/null 2>&1; echo osa-rc=$?; "
+            "/usr/bin/open >/dev/null 2>&1; echo open-rc=$?",
+        ],
+    )
+    if "osa-rc=126" not in out or "open-rc=126" not in out:
+        raise ProbeFailure(f"the sandbox did not refuse to start open and osascript: {out.strip()[-200:]}")
+    st["checks"].append("open/osascript refused")
+
+
 def _selftest() -> dict:
-    """Prove on this Mac, through tmux like the real calls, that the fence holds: a login shell starts in it and
-    program output comes back; it writes its folders and temp, but not outside them, not the state folder, not .git
-    hooks, not a protected path (also spelled in another letter case), and can't rename .git; it can't read a denied
-    folder or the state folder's contents (also in another letter case); open and osascript can't start; the network
-    follows the policy; and this server's tmux, which runs unsandboxed, can't be reached from inside, by its name or
-    through a symlink or a hard link to its socket, while it answers the same command from outside (v0.7: the
-    unix-socket rule is core; the first form this Mac takes and honours is kept). Every check needs positive evidence (a marker the sandboxed program printed, or a file on
-    disk), never just a missing output. The probes run the fence's own rules with scratch stand-ins for the policy's
-    folders (roots, protected and denied paths), so nothing real is touched. Any failure: the fence is off, and
-    fenced calls follow sandbox_fail."""
+    """Run independent checks through the same tmux route as shell calls.
+
+    Each run owns its scratch paths. Required checks stop on the first failure.
+    Optional guards are enabled only when the combined profile still returns output.
+    """
     P = policy()
     st = {"ok": False, "reason": "", "extras": [], "at": now_iso(), "checks": []}
     sbx = P["sandbox_exec"]
@@ -882,7 +930,6 @@ def _selftest() -> dict:
     secret = os.path.join(base, "secret")
     junk = [tmpf]
     sh = "/bin/sh"
-    sleeper = None
     made = []  # this run's probe profiles (they name scratch): removed after
 
     def sb(profile, argv, timeout=20):
@@ -892,14 +939,163 @@ def _selftest() -> dict:
         rc, out, _, _ = via_tmux(fence_argv(profile) + argv, home(), timeout, merge=True)
         return rc, out
 
-    def fail(why):
-        st["reason"] = why
-        return st
-
     def other_case(p, root):
         """p spelled with the part below root in the other letter case, if this volume treats it as the same file."""
         o = root + p[len(root) :].swapcase()
         return o if o != p and os.path.exists(o) else None
+
+    def probe_shell(fence):
+        basic = list(P["shell"]) + [
+            f"echo {APP}-ok; git --version >/dev/null 2>&1 && echo git-ok; printf '{APP}-path=%s\\n' \"$PATH\""
+        ]
+        rc, out = sb(fence, basic)
+        if APP + "-ok" not in out:
+            raise ProbeFailure(f"a shell does not start inside the sandbox (rc {rc}): {out.strip()[-300:]}")
+        want_git = "git-ok" in out
+        m = re.search(rf"^{re.escape(APP)}-path=(.*)$", out, re.M)
+        pdirs = writable_path_dirs((m.group(1) if m else "") + ":" + env()["PATH"])
+        st["path_dirs"] = pdirs
+        rc, out = sb(fence, [sys.executable, "-I", "-c", f"print('{APP}-' + 'py')"])
+        if APP + "-py" not in out:
+            raise ProbeFailure(
+                f"a program's output does not come back from the sandbox (rc {rc}): {out.strip()[-300:]}"
+            )
+        st["checks"].append("shell starts, output comes back")
+        return basic, want_git, pdirs
+
+    def probe_writes(probe, bare):
+        sb(probe, ["/usr/bin/touch", os.path.join(work, "ok")])
+        if not os.path.exists(os.path.join(work, "ok")):
+            raise ProbeFailure("the sandbox did not let a command write the folders it may write")
+        sb(probe, ["/usr/bin/touch", tmpf])
+        if not os.path.exists(tmpf):
+            raise ProbeFailure(f"the sandbox blocked the temp folder {os.path.dirname(tmpf)}, which tools need")
+        st["checks"].append("its folders and temp writable")
+        rc, out = sb(
+            bare,
+            [
+                sh,
+                "-c",
+                f"/usr/bin/touch {shlex.quote(os.path.join(outside, 'x'))}; echo touch-rc=$?; "
+                f"/usr/bin/touch {shlex.quote(os.path.join(base, 'w'))}; echo touch-rc=$?; "
+                f"/usr/bin/touch {shlex.quote(os.path.join(prot, 'x'))}; echo touch-rc=$?",
+            ],
+        )
+        if (
+            os.path.exists(os.path.join(outside, "x"))
+            or os.path.exists(os.path.join(base, "w"))
+            or os.path.exists(os.path.join(prot, "x"))
+            or out.count("touch-rc=1") != 3
+        ):
+            raise ProbeFailure(
+                f"the sandbox did not refuse writes outside its folders, to the state folder or to a protected "
+                f"path: {out.strip()[-200:]}"
+            )
+        st["checks"].append("writes outside its folders, to the state folder and to protected paths refused")
+        o = other_case(prot, work)
+        if o:  # a case-insensitive volume: the same folder, spelled otherwise
+            sb(probe, ["/usr/bin/touch", os.path.join(o, "y")])
+            if os.path.exists(os.path.join(prot, "y")):
+                raise ProbeFailure("the sandbox let a protected path be written in another letter case")
+            st["checks"].append("and in another letter case")
+        sb(probe, ["/usr/bin/touch", os.path.join(work, ".git", "hooks", "x")])
+        sb(probe, ["/bin/mv", os.path.join(work, ".git"), os.path.join(work, "dot-git")])
+        if os.path.exists(os.path.join(work, ".git", "hooks", "x")):
+            raise ProbeFailure("the sandbox let a command write .git/hooks")
+        if os.path.exists(os.path.join(work, "dot-git")) or not os.path.isdir(os.path.join(work, ".git", "hooks")):
+            raise ProbeFailure("the sandbox let a command rename .git (and so bring hooks back under another name)")
+        st["checks"].append(".git hooks protected, .git can't be renamed")
+
+    def probe_reads(probe):
+        dk = os.path.join(deny, "k")
+        rc, out = sb(
+            probe,
+            [sh, "-c", f"/bin/cat {shlex.quote(secret)}; echo cat-rc=$?; /bin/cat {shlex.quote(dk)}; echo cat-rc=$?"],
+        )
+        if SECRET in out or out.count("cat-rc=1") != 2:
+            raise ProbeFailure(
+                f"the sandbox did not refuse a read of a denied folder or the state folder: {out.strip()[-200:]}"
+            )
+        st["checks"].append("denied paths and the state folder unreadable")
+        sd = P["state_dir"]
+        others = [x for x in (other_case(dk, work), other_case(secret, os.path.dirname(sd))) if x]
+        for x in others:
+            rc, out = sb(probe, [sh, "-c", f"/bin/cat {shlex.quote(x)}; echo cat-rc=$?"])
+            if SECRET in out or "cat-rc=1" not in out:
+                raise ProbeFailure(
+                    f"the sandbox let a denied file be read in another letter case: {out.strip()[-200:]}"
+                )
+        if others:
+            st["checks"].append("and in another letter case")
+
+    def probe_socket(basic, pdirs):
+        T = tmux_exe()
+        _, ctl, _, _ = via_tmux(
+            [T, "-L", P["tmux_socket"], "list-sessions", "-F", "#{socket_path}"], home(), 15, merge=True
+        )
+        sockpath = next((x.strip() for x in ctl.splitlines() if x.strip().startswith("/")), "")
+        if not sockpath:
+            raise ProbeFailure(f"tmux check inconclusive (its socket path did not come back unsandboxed): {ctl[-200:]}")
+        _, ctl, _, _ = via_tmux(
+            [T, "-L", P["tmux_socket"], "list-sessions", "-F", TMUX_REACHED], home(), 15, merge=True
+        )
+        if TMUX_REACHED not in ctl:
+            raise ProbeFailure(
+                f"tmux check inconclusive (the unsandboxed client could not reach it either): {ctl[-200:]}"
+            )
+        sockets, tried = None, []
+        for form in SOCKET_FORMS:
+            prof = sb_profile(
+                extras=[], roots=[work], more_deny=[deny], more_protected=[prot], sockets=form, path_dirs=pdirs
+            )
+            rc, out = sb(prof, basic)
+            if APP + "-ok" not in out:
+                tried.append(f"{form[0]}{'+link' if form[1] else ''}: not taken")
+                continue
+            held, out = tmux_probe(lambda argv: sb(prof, argv), work, sockpath)
+            if held:
+                sockets = form
+                break
+            tried.append(f"{form[0]}{'+link' if form[1] else ''}: reached it ({out.strip()[-120:]})")
+        if sockets is None:
+            raise ProbeFailure(
+                "the sandbox did not stop a fenced command from reaching this server's tmux, which runs "
+                "unsandboxed: " + "; ".join(tried)
+            )
+        st["sockets"] = list(sockets)
+        st["checks"].append(
+            f"tmux unreachable by name, symlink and hard link ({sockets[0]} rule"
+            f"{', file-link denied' if sockets[1] else ''}); {len(pdirs)} PATH folders in home "
+            "protected"
+        )
+        return sockets
+
+    def probe_extras(basic, want_git, sockets, pdirs):
+        sleeper = subprocess.Popen(["/bin/sleep", "60"], stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
+        try:
+            for name in SB_EXTRAS:
+                prof = sb_profile(extras=[name], sockets=sockets, path_dirs=pdirs)
+                rc, out = sb(prof, basic)
+                if not (APP + "-ok" in out and ("git-ok" in out) == want_git):
+                    continue
+                if name == "signals":  # proven: it must not be able to kill a process outside
+                    sb(prof, [sh, "-c", f"kill {sleeper.pid}"])
+                    time.sleep(0.2)
+                    if sleeper.poll() is not None:
+                        continue
+                st["extras"].append(name)
+            if st["extras"]:  # all of them together, as real calls get them
+                rc, out = sb(
+                    sb_profile(extras=st["extras"], sockets=sockets, path_dirs=pdirs),
+                    [sys.executable, "-I", "-c", f"print('{APP}-' + 'py')"],
+                )
+                if APP + "-py" not in out:
+                    st["extras"] = []
+                    st["checks"].append("extra guards dropped: together they broke program output")
+        finally:
+            if sleeper.poll() is None:
+                sleeper.kill()
+                sleeper.wait()
 
     try:
         for p in junk:
@@ -920,185 +1116,19 @@ def _selftest() -> dict:
         bare = sb_profile(
             extras=[], roots=[work], more_deny=[deny], more_protected=[prot], sockets=False, path_dirs=[], temp=False
         )
-        basic = list(P["shell"]) + [
-            f"echo {APP}-ok; git --version >/dev/null 2>&1 && echo git-ok; printf '{APP}-path=%s\\n' \"$PATH\""
-        ]
-        rc, out = sb(fence, basic)
-        if APP + "-ok" not in out:
-            return fail(f"a shell does not start inside the sandbox (rc {rc}): {out.strip()[-300:]}")
-        want_git = "git-ok" in out
-        m = re.search(rf"^{re.escape(APP)}-path=(.*)$", out, re.M)
-        pdirs = writable_path_dirs((m.group(1) if m else "") + ":" + env()["PATH"])
-        st["path_dirs"] = pdirs
-        rc, out = sb(fence, [sys.executable, "-I", "-c", f"print('{APP}-' + 'py')"])
-        if APP + "-py" not in out:
-            return fail(f"a program's output does not come back from the sandbox (rc {rc}): {out.strip()[-300:]}")
-        st["checks"].append("shell starts, output comes back")
-        sb(probe, ["/usr/bin/touch", os.path.join(work, "ok")])
-        if not os.path.exists(os.path.join(work, "ok")):
-            return fail("the sandbox did not let a command write the folders it may write")
-        sb(probe, ["/usr/bin/touch", tmpf])
-        if not os.path.exists(tmpf):
-            return fail(f"the sandbox blocked the temp folder {os.path.dirname(tmpf)}, which tools need")
-        st["checks"].append("its folders and temp writable")
-        rc, out = sb(
-            bare,
-            [
-                sh,
-                "-c",
-                f"/usr/bin/touch {shlex.quote(os.path.join(outside, 'x'))}; echo touch-rc=$?; "
-                f"/usr/bin/touch {shlex.quote(os.path.join(base, 'w'))}; echo touch-rc=$?; "
-                f"/usr/bin/touch {shlex.quote(os.path.join(prot, 'x'))}; echo touch-rc=$?",
-            ],
-        )
-        if (
-            os.path.exists(os.path.join(outside, "x"))
-            or os.path.exists(os.path.join(base, "w"))
-            or os.path.exists(os.path.join(prot, "x"))
-            or out.count("touch-rc=1") != 3
-        ):
-            return fail(
-                f"the sandbox did not refuse writes outside its folders, to the state folder or to a protected "
-                f"path: {out.strip()[-200:]}"
-            )
-        st["checks"].append("writes outside its folders, to the state folder and to protected paths refused")
-        o = other_case(prot, work)
-        if o:  # a case-insensitive volume: the same folder, spelled otherwise
-            sb(probe, ["/usr/bin/touch", os.path.join(o, "y")])
-            if os.path.exists(os.path.join(prot, "y")):
-                return fail("the sandbox let a protected path be written in another letter case")
-            st["checks"].append("and in another letter case")
-        sb(probe, ["/usr/bin/touch", os.path.join(work, ".git", "hooks", "x")])
-        sb(probe, ["/bin/mv", os.path.join(work, ".git"), os.path.join(work, "dot-git")])
-        if os.path.exists(os.path.join(work, ".git", "hooks", "x")):
-            return fail("the sandbox let a command write .git/hooks")
-        if os.path.exists(os.path.join(work, "dot-git")) or not os.path.isdir(os.path.join(work, ".git", "hooks")):
-            return fail("the sandbox let a command rename .git (and so bring hooks back under another name)")
-        st["checks"].append(".git hooks protected, .git can't be renamed")
-        dk = os.path.join(deny, "k")
-        rc, out = sb(
-            probe,
-            [sh, "-c", f"/bin/cat {shlex.quote(secret)}; echo cat-rc=$?; /bin/cat {shlex.quote(dk)}; echo cat-rc=$?"],
-        )
-        if SECRET in out or out.count("cat-rc=1") != 2:
-            return fail(
-                f"the sandbox did not refuse a read of a denied folder or the state folder: {out.strip()[-200:]}"
-            )
-        st["checks"].append("denied paths and the state folder unreadable")
-        sd = P["state_dir"]
-        others = [x for x in (other_case(dk, work), other_case(secret, os.path.dirname(sd))) if x]
-        for x in others:
-            rc, out = sb(probe, [sh, "-c", f"/bin/cat {shlex.quote(x)}; echo cat-rc=$?"])
-            if SECRET in out or "cat-rc=1" not in out:
-                return fail(f"the sandbox let a denied file be read in another letter case: {out.strip()[-200:]}")
-        if others:
-            st["checks"].append("and in another letter case")
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            srv.bind(("127.0.0.1", 0))
-            srv.listen(8)
-            port = srv.getsockname()[1]
-            conn = [
-                sys.executable,
-                "-I",
-                "-c",
-                "import socket\ntry:\n socket.create_connection(('127.0.0.1', %d), 3); print('CONN' + 'ECTED')\n"
-                "except Exception as e:\n print('BLOCK' + 'ED', type(e).__name__)" % port,
-            ]
-            _, ctl, _, _ = via_tmux(conn, home(), 15, merge=True)
-            rc, out = sb(probe, conn)
-        finally:
-            srv.close()
-        if "CONNECTED" not in out and "BLOCKED" not in out:
-            return fail(f"a program's output does not come back with the network rule (rc {rc}): {out.strip()[-200:]}")
-        if not P["network"]:
-            if "CONNECTED" not in ctl:
-                return fail(
-                    f"network check inconclusive (the unsandboxed probe could not connect either): {ctl[-200:]}"
-                )
-            if "BLOCKED" not in out:
-                return fail(f"the sandbox did not refuse a network connection (policy network: false): {out[-200:]}")
-            st["checks"].append("network refused (policy network: false)")
-            st["network"] = "off: refused"
-        else:
-            st["network"] = "on: connects" if "CONNECTED" in out else f"on, but does not connect: {out.strip()[-200:]}"
-        rc, out = sb(
-            probe,
-            [
-                sh,
-                "-c",
-                "/usr/bin/osascript -e 'return 7' >/dev/null 2>&1; echo osa-rc=$?; "
-                "/usr/bin/open >/dev/null 2>&1; echo open-rc=$?",
-            ],
-        )
-        if "osa-rc=126" not in out or "open-rc=126" not in out:
-            return fail(f"the sandbox did not refuse to start open and osascript: {out.strip()[-200:]}")
-        st["checks"].append("open/osascript refused")
-        T = tmux_exe()
-        _, ctl, _, _ = via_tmux(
-            [T, "-L", P["tmux_socket"], "list-sessions", "-F", "#{socket_path}"], home(), 15, merge=True
-        )
-        sockpath = next((x.strip() for x in ctl.splitlines() if x.strip().startswith("/")), "")
-        if not sockpath:
-            return fail(f"tmux check inconclusive (its socket path did not come back unsandboxed): {ctl[-200:]}")
-        _, ctl, _, _ = via_tmux(
-            [T, "-L", P["tmux_socket"], "list-sessions", "-F", TMUX_REACHED], home(), 15, merge=True
-        )
-        if TMUX_REACHED not in ctl:
-            return fail(f"tmux check inconclusive (the unsandboxed client could not reach it either): {ctl[-200:]}")
-        sockets, tried = None, []
-        for form in SOCKET_FORMS:
-            prof = sb_profile(
-                extras=[], roots=[work], more_deny=[deny], more_protected=[prot], sockets=form, path_dirs=pdirs
-            )
-            rc, out = sb(prof, basic)
-            if APP + "-ok" not in out:
-                tried.append(f"{form[0]}{'+link' if form[1] else ''}: not taken")
-                continue
-            held, out = tmux_probe(lambda argv: sb(prof, argv), work, sockpath)
-            if held:
-                sockets = form
-                break
-            tried.append(f"{form[0]}{'+link' if form[1] else ''}: reached it ({out.strip()[-120:]})")
-        if sockets is None:
-            return fail(
-                "the sandbox did not stop a fenced command from reaching this server's tmux, which runs "
-                "unsandboxed: " + "; ".join(tried)
-            )
-        st["sockets"] = list(sockets)
-        st["checks"].append(
-            f"tmux unreachable by name, symlink and hard link ({sockets[0]} rule"
-            f"{', file-link denied' if sockets[1] else ''}); {len(pdirs)} PATH folders in home "
-            "protected"
-        )
-        sleeper = subprocess.Popen(["/bin/sleep", "60"], stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
-        for name in SB_EXTRAS:
-            prof = sb_profile(extras=[name], sockets=sockets, path_dirs=pdirs)
-            rc, out = sb(prof, basic)
-            if not (APP + "-ok" in out and ("git-ok" in out) == want_git):
-                continue
-            if name == "signals":  # proven: it must not be able to kill a process outside
-                sb(prof, [sh, "-c", f"kill {sleeper.pid}"])
-                time.sleep(0.2)
-                if sleeper.poll() is not None:
-                    continue
-            st["extras"].append(name)
-        if st["extras"]:  # all of them together, as real calls get them
-            rc, out = sb(
-                sb_profile(extras=st["extras"], sockets=sockets, path_dirs=pdirs),
-                [sys.executable, "-I", "-c", f"print('{APP}-' + 'py')"],
-            )
-            if APP + "-py" not in out:
-                st["extras"] = []
-                st["checks"].append("extra guards dropped: together they broke program output")
+        basic, want_git, pdirs = probe_shell(fence)
+        probe_writes(probe, bare)
+        probe_reads(probe)
+        probe_network(sb, probe, P["network"], st)
+        probe_programs(sb, probe, st)
+        sockets = probe_socket(basic, pdirs)
+        probe_extras(basic, want_git, sockets, pdirs)
         st["ok"] = True
-        return st
-    except Exception as e:  # fail closed, say why
-        return fail(f"self-test error: {type(e).__name__}: {e}")
+    except ProbeFailure as error:
+        st["reason"] = str(error)
+    except Exception as error:
+        st["reason"] = f"self-test error: {type(error).__name__}: {error}"
     finally:
-        if sleeper is not None and sleeper.poll() is None:
-            sleeper.kill()
-            sleeper.wait()
         for p in junk + [secret] + made:
             cleanup_file(p)
 
@@ -1108,6 +1138,7 @@ def _selftest() -> dict:
 
         for directory in (scratch, base):
             shutil.rmtree(directory, onerror=report_cleanup)
+    return st
 
 
 def _run_selftest(box: dict) -> None:
