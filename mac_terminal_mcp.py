@@ -306,11 +306,19 @@ def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_json(path: str, default):
+def load_json(path: str, default, *, required_if_present=False):
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("invalid metadata")
+        return data
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError, RecursionError) as error:
+        if required_if_present:
+            raise Refused("metadata unavailable") from None
+        diagnostic(f"metadata unavailable ({type(error).__name__})")
         return default
 
 
@@ -356,14 +364,27 @@ def audit_failure(phase: str, error: OSError) -> str:
 
 
 def report_audit_failure(phase: str, error: OSError) -> bool:
+    return diagnostic(audit_failure(phase, error))
+
+
+def diagnostic(message: str) -> bool:
     # A missing diagnostic channel must not turn a completed operation into a retry.
     if sys.stderr is None:
         return False
     try:
-        print(audit_failure(phase, error), file=sys.stderr, flush=True)
+        print(message, file=sys.stderr, flush=True)
         return True
     except (OSError, ValueError):
         return False
+
+
+def cleanup_file(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        diagnostic(f"file cleanup failed (errno {error.errno})")
 
 
 def audit_args(name: str, a: dict) -> dict:
@@ -786,10 +807,7 @@ def tmux_probe(run_fenced, work: str, sockpath: str) -> tuple:
     ways = ("L", "sl", "hl")
     held = all(re.search(rf"^tmux-{w}-rc=[1-9][0-9]*$", out, re.M) for w in ways) and TMUX_REACHED not in out
     for p in (sl, hl):
-        try:
-            os.remove(p)
-        except OSError:
-            pass
+        cleanup_file(p)
     return held, out
 
 
@@ -1053,12 +1071,14 @@ def _selftest() -> dict:
             sleeper.kill()
             sleeper.wait()
         for p in junk + [secret] + made:
-            try:
-                os.remove(p)
-            except OSError:
-                pass
-        shutil.rmtree(scratch, ignore_errors=True)
-        shutil.rmtree(base, ignore_errors=True)
+            cleanup_file(p)
+
+        def report_cleanup(_fn, _path, info):
+            if not isinstance(info[1], FileNotFoundError):
+                diagnostic("probe cleanup failed")
+
+        for directory in (scratch, base):
+            shutil.rmtree(directory, onerror=report_cleanup)
 
 
 def _run_selftest(box: dict) -> None:
@@ -1295,9 +1315,17 @@ _X = {"n": 0}
 X_PREFIX = "_x"
 
 
+def cleanup_tmux(*args: str) -> bytes:
+    try:
+        return discover_sessions(*args) or b""
+    except Refused:
+        diagnostic("tmux cleanup failed")
+        return b""
+
+
 def via_tmux(argv: list, cwd: str, timeout: float, merge: bool = False) -> tuple:
     """argv run once in a throwaway tmux session, stdin /dev/null. -> (rc, stdout, stderr, timed_out); rc is None
-    when it timed out, and then its process group was killed. merge: stderr goes into stdout, in order."""
+    when it timed out, with best-effort process group cleanup. merge: stderr goes into stdout, in order."""
     with _LOCK:
         _X["n"] += 1
         n = _X["n"]
@@ -1312,43 +1340,50 @@ def via_tmux(argv: list, cwd: str, timeout: float, merge: bool = False) -> tuple
     )
     tmux("new-session", "-d", "-s", name, "-x", "200", "-y", "20", "-c", cwd, script)
     deadline, nap, rc = time.monotonic() + timeout, 0.02, None
+    warned = False
     while True:
         try:
             with open(rcf, encoding="utf-8") as f:
-                rc = int(f.read().strip() or "-1")
+                rc = int(f.read().strip())
             break
-        except (OSError, ValueError):
-            pass
+        except FileNotFoundError:
+            pass  # The job publishes its exit marker last.
+        except (OSError, ValueError) as error:
+            if not warned:
+                diagnostic(f"exit marker unavailable ({type(error).__name__})")
+                warned = True
         if time.monotonic() >= deadline:
             break
         time.sleep(nap)
         nap = min(0.2, nap * 1.5)
     if rc is None:  # timed out: the job's whole process group goes
-        r = tmux_run("display-message", "-p", "-t", f"={name}:", "#{pane_pid}")
-        pid = r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
+        pid = cleanup_tmux("display-message", "-p", "-t", f"={name}:", "#{pane_pid}").strip()
         if pid.isdigit():
             for sig in (signal.SIGTERM, signal.SIGKILL):
                 try:
                     os.killpg(int(pid), sig)
-                except (ProcessLookupError, PermissionError):
+                except ProcessLookupError:
+                    break
+                except PermissionError as error:
+                    diagnostic(f"process cleanup failed (errno {error.errno})")
                     break
                 time.sleep(0.3)
-        tmux_run("kill-session", "-t", f"={name}")
+        cleanup_tmux("kill-session", "-t", f"={name}")
 
     def take(path):
         try:
             with open(path, "rb") as f:
                 data = f.read(5_000_000)
-        except OSError:
+        except FileNotFoundError:
             data = b""
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        except OSError as error:
+            diagnostic(f"command output unavailable (errno {error.errno})")
+            data = b""
+        cleanup_file(path)
         return data.decode("utf-8", "replace")
 
     stdout, stderr = take(out), take(err)
-    take(rcf)
+    cleanup_file(rcf)
     return rc, stdout, stderr, rc is None
 
 
@@ -1374,7 +1409,7 @@ def t_run(a: dict) -> str:
     _CALL["outcome"] = {"exit_code": rc, "timed_out": timed_out}
     note = (
         (
-            f"\nTIMED OUT after {timeout:g} s: the command's process group was killed. "
+            f"\nTIMED OUT after {timeout:g} s: check for surviving processes and partial effects before retrying. "
             "For anything longer use session_start."
         )
         if timed_out
@@ -1420,8 +1455,29 @@ def tmux(*args: str) -> str:
     return r.stdout.decode("utf-8", "replace")
 
 
+def discover_sessions(*args: str) -> bytes | None:
+    try:
+        result = tmux_run(*args)
+    except (Refused, OSError, subprocess.TimeoutExpired) as error:
+        raise Refused(f"sessions: unavailable ({type(error).__name__})") from None
+    if result.returncode == 0:
+        return result.stdout
+    message = result.stderr.strip()
+    if result.returncode == 1 and (
+        message.startswith(b"no server running on ")
+        or message == b"no sessions"
+        or (message.startswith(b"error connecting to ") and message.endswith(b"(No such file or directory)"))
+        or (
+            args[0] in ("has-session", "kill-session", "display-message")
+            and message.startswith(b"can't find session: ")
+        )
+    ):
+        return None
+    raise Refused(f"sessions: unavailable (tmux exit {result.returncode})")
+
+
 def has_session(name: str) -> bool:
-    return tmux_run("has-session", "-t", f"={name}").returncode == 0
+    return discover_sessions("has-session", "-t", f"={name}") is not None
 
 
 def name_arg(a: dict, must_exist: bool) -> str:
@@ -1440,9 +1496,15 @@ def rc_file(name: str) -> str:
 def read_rc(name: str) -> str | None:
     try:
         with open(rc_file(name), encoding="utf-8") as f:
-            return f.read().strip() or None
-    except OSError:
+            value = f.read(5).strip()
+            if re.fullmatch(r"[0-9]{1,3}", value) and int(value) <= 255:
+                return value
+            raise ValueError
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError) as error:
+        diagnostic(f"job exit unavailable ({type(error).__name__})")
+        return "unknown"
 
 
 PANE_LOG_LIMIT = 16 * 1024 * 1024
@@ -1493,10 +1555,10 @@ def start_session(name: str, cwd: str, command: str | None, route=None, record_o
             deadline = time.monotonic() + 4
             while not os.path.isfile(pane_log(stream_id)):
                 if time.monotonic() >= deadline:
-                    raise Refused("could not start recording terminal output; the session was stopped")
+                    raise Refused("could not start recording terminal output; check session_list before retrying")
                 time.sleep(0.05)
         except (Refused, OSError, subprocess.TimeoutExpired):
-            tmux_run("kill-pane", "-t", pane_id)
+            cleanup_tmux("kill-pane", "-t", pane_id)
             raise
     mode = route.mode if route is not None else "unsandboxed"
     save_json(
@@ -1514,15 +1576,18 @@ def start_session(name: str, cwd: str, command: str | None, route=None, record_o
 
 
 def pane_info(name: str):
-    out = tmux(
+    out = discover_sessions(
         "display-message",
         "-p",
         "-t",
         f"={name}:",
         "#{history_size}\t#{cursor_y}\t#{pane_current_command}\t#{pane_dead}",
     )
-    hs, cy, cmd, dead = out.rstrip("\n").split("\t")
-    return int(hs), int(cy), cmd, dead == "1"
+    try:
+        hs, cy, cmd, dead = (out or b"").decode().rstrip("\n").split("\t")
+        return int(hs), int(cy), cmd, dead == "1"
+    except ValueError:
+        raise Refused("sessions: unavailable (pane info)") from None
 
 
 def capture(name: str, start: int, end: int | None = None) -> str:
@@ -1585,6 +1650,8 @@ def session_state(name: str) -> str:
     rc = read_rc(name)
     if dead:
         return "pane closed"
+    if rc == "unknown":
+        return "job exit unavailable"
     if meta.get("command") and rc is None:
         return "job running"
     job = f"job exited {rc}; " if rc is not None else ""
@@ -1736,7 +1803,9 @@ def t_session_read(a: dict) -> str:
     cursor = s_arg(a, "cursor", maxlen=40)
     if cursor is not None:
         return read_recording(name, cursor, max(0, min(wait_s, remaining() - 4)), until)
-    finished_job = read_rc(name) is not None and load_json(state_path("jobs", f"{name}.json"), {}).get("command")
+    finished_job = read_rc(name) not in (None, "unknown") and load_json(state_path("jobs", f"{name}.json"), {}).get(
+        "command"
+    )
     if wait_s and finished_job and until is None:
         wait_s = 0  # nothing more is coming from a finished job
     why = wait_for(name, baseline(name), wait_s, until) if wait_s else ""
@@ -1744,16 +1813,16 @@ def t_session_read(a: dict) -> str:
 
 
 def t_session_list(a: dict) -> str:
-    r = tmux_run("list-sessions", "-F", "#{session_name}\t#{t:session_created}\t#{pane_current_command}")
-    if r.returncode != 0:
+    data = discover_sessions("list-sessions", "-F", "#{session_name}\t#{t:session_created}\t#{pane_current_command}")
+    if not data:
         return "no sessions"
     out = ["sessions (attach: tmux -L %s attach -t <name>):" % policy()["tmux_socket"]]
-    for ln in r.stdout.decode("utf-8", "replace").splitlines():
+    for ln in data.decode("utf-8", "replace").splitlines():
         name, created, _ = (ln.split("\t") + ["", ""])[:3]
         if name.startswith(X_PREFIX):  # a run or a read in flight, not a session
             continue
         out.append(f"  {name} ({session_mode(name)})  started {created}  {session_state(name)}")
-    return "\n".join(out)
+    return "\n".join(out) if len(out) > 1 else "no sessions"
 
 
 def t_session_stop(a: dict) -> str:
@@ -1952,7 +2021,10 @@ def pdf_reader() -> str:
     try:
         with open(exe + ".log", encoding="utf-8", errors="replace") as f:
             log = f.read()[-400:]
-    except OSError:
+    except FileNotFoundError:
+        log = ""
+    except OSError as error:
+        diagnostic(f"build log unavailable (errno {error.errno})")
         log = ""
     raise Refused(f"could not build the PDF reader with {swiftc}: {log.strip() or 'no output'}")
 
@@ -2046,10 +2118,7 @@ def write_local(path: str, data: bytes, mode: str, make: bool) -> None:
         os.chmod(tmp, perm)
         os.replace(tmp, path)
     except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        cleanup_file(tmp)
         raise
 
 
@@ -2085,10 +2154,7 @@ def write_text(path: str, content: str, mode: str, make: bool) -> None:
             merge=True,
         )
     finally:
-        try:
-            os.remove(infile)
-        except OSError:
-            pass
+        cleanup_file(infile)
     if rc != 0 or WRITTEN not in out:
         raise Refused(f"could not write {path}: {out.strip()[-300:] or 'the helper failed'}")
 
@@ -2312,7 +2378,7 @@ def _is_caffeinate(pid) -> bool:
 def t_keep_awake(a: dict) -> str:
     mode = e_arg(a, "mode", ("on", "off", "status"), "on")
     st = state_path("caffeinate.json")
-    cur = load_json(st, {})
+    cur = load_json(st, {}, required_if_present=True)
     alive = _is_caffeinate(cur.get("pid"))
     if mode == "status":
         if not alive:
@@ -2355,40 +2421,53 @@ def t_keep_awake(a: dict) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------- status --
-def _audit_tail(max_bytes: int = 4_000_000) -> list:
+def _audit_tail(max_bytes: int = 4_000_000) -> tuple[list, str]:
     try:
         with open(state_path("audit.jsonl"), "rb") as f:
-            f.seek(0, 2)
-            size = f.tell()
-            f.seek(max(0, size - max_bytes))
-            data = f.read().decode("utf-8", "replace")
-    except OSError:
-        return []
+            size = f.seek(0, 2)
+            # Look behind the window to distinguish a complete first line from a fragment.
+            f.seek(max(0, size - max_bytes - 1))
+            data = f.read(max_bytes + 1)
+    except FileNotFoundError:
+        return [], ""
+    except OSError as error:
+        return [], f"audit: unavailable (errno {error.errno})"
+    if size > max_bytes:
+        data = data.partition(b"\n")[2]
+        if not data:
+            return [], "audit: partial (no complete records in window)"
     out = []
-    for ln in data.splitlines()[1 if size > max_bytes else 0 :]:
+    skipped = 0
+    for line in data.splitlines():
         try:
-            out.append(json.loads(ln))
-        except ValueError:
-            pass
-    return out
+            record = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            skipped += 1
+            continue
+        if not isinstance(record, dict) or record.get("phase") not in ("start", "end", "selftest"):
+            skipped += 1
+            continue
+        if record["phase"] == "end" and (
+            any(record.get(k) is not None and not isinstance(record[k], str) for k in ("client", "route", "how"))
+            or _local_day(record.get("at")) == "?"
+        ):
+            skipped += 1
+            continue
+        out.append(record)
+    return out, f"audit: partial ({skipped} invalid records skipped)" if skipped else ""
 
 
 def _local_day(at: str) -> str:
     try:
         t = dt.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
         return time.strftime("%Y-%m-%d", time.localtime(t.timestamp()))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OSError, OverflowError):
         return "?"
 
 
 def _session_names() -> list:
-    try:
-        r = tmux_run("list-sessions", "-F", "#{session_name}")
-    except (Refused, OSError, subprocess.TimeoutExpired):
-        return []
-    if r.returncode != 0:
-        return []
-    return [x for x in r.stdout.decode("utf-8", "replace").splitlines() if x and not x.startswith(X_PREFIX)]
+    data = discover_sessions("list-sessions", "-F", "#{session_name}") or b""
+    return [x for x in data.decode("utf-8", "replace").splitlines() if x and not x.startswith(X_PREFIX)]
 
 
 OLD_ROUTE = {"read": "fenced", "grant": "fenced", "full": "unsandboxed"}  # 0.6's audit records
@@ -2432,18 +2511,20 @@ def t_status(a: dict) -> str:
         f"client: {CLIENT['name'] or '?'} ({client_label()}); process {PROC['pid']}, up since "
         f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(PROC['started']))}"
     )
-    names = _session_names()
-    out.append(
-        f"sessions: {len(names)}"
-        + (
-            " (" + ", ".join(f"{n}: {session_mode(n)}" for n in names[:20]) + (", ..." if len(names) > 20 else "") + ")"
-            if names
-            else ""
-        )
-    )
+    try:
+        names = _session_names()
+        labels = [f"{n}: {session_mode(n)}" for n in names[:20]]
+        if len(names) > 20:
+            labels.append("...")
+        out.append(f"sessions: {len(names)}" + (" (" + ", ".join(labels) + ")" if labels else ""))
+    except Refused as error:
+        out.append(str(error))
     days: dict = {}
     clients: dict = {}
-    for r in _audit_tail():
+    records, warning = _audit_tail()
+    if warning:
+        out.append(warning)
+    for r in records:
         if r.get("phase") != "end":
             continue
         d = days.setdefault(_local_day(r.get("at", "")), {"calls": 0, "fenced": 0, "unsandboxed": 0, "refused": 0})
@@ -2522,7 +2603,7 @@ RUN_TOOL = (
                 "type": "number",
                 "minimum": 1,
                 "maximum": 45,
-                "description": "seconds before the command and its children are killed (default 30)",
+                "description": "seconds before trying to stop the process group (default 30)",
             },
             "why": WHY,
             "outside_sandbox": OUTSIDE,
@@ -2951,7 +3032,7 @@ def record_pane(path: str) -> int:
                         remaining_bytes -= written
                         data = data[written:]
     finally:
-        os.unlink(path)
+        cleanup_file(path)
     return 0
 
 

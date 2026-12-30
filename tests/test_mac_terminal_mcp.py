@@ -1762,6 +1762,145 @@ class LegacyPolicy(Base):
                 M.policy()
 
 
+class LocalState(Base):
+    def setUp(self):
+        super().setUp()
+        M.policy()
+        M.sandbox_status()
+        M._SB["thread"].join()
+        self.errors = io.StringIO()
+        stderr = patch("sys.stderr", self.errors)
+        stderr.start()
+        self.addCleanup(stderr.stop)
+
+    def test_audit_missing_unavailable_and_partial(self):
+        path = Path(M.state_path("audit.jsonl"))
+        path.unlink(missing_ok=True)
+        self.assertEqual(M._audit_tail(), ([], ""))
+        path.write_bytes(b"")
+        self.assertEqual(M._audit_tail(), ([], ""))
+        self.assertFalse(self.errors.getvalue())
+        real_open = open
+
+        def fail_read(file, mode="r", **kwargs):
+            if file == str(path) and mode == "rb":
+                raise PermissionError(13, "sensitive")
+            return real_open(file, mode, **kwargs)
+
+        with patch("builtins.open", side_effect=fail_read):
+            status = self.ok("status")
+            self.assertIn("audit: unavailable", status)
+            self.assertNotIn("sensitive", status + self.errors.getvalue())
+
+        valid = json.dumps({"phase": "end", "at": M.now_iso(), "client": "example", "route": "read"})
+        path.write_bytes(b'{"sensitive"\nnull\n[]\n{"phase":"end","client":[]}\n\xff\n' + valid.encode() + b"\n")
+        status = self.ok("status")
+        self.assertIn("audit: partial", status)
+        self.assertIn("example: 1", status)
+        self.assertNotIn("sensitive", status + self.errors.getvalue())
+        path.write_text("first\n" + valid + "\n")
+        self.assertEqual(M._audit_tail(len(valid) + 1), ([json.loads(valid)], ""))
+
+    def test_F3_discovery(self):
+        for message in (b"no server running on /socket", b"error connecting to /socket (No such file or directory)"):
+            with patch.object(M, "tmux_run", return_value=subprocess.CompletedProcess([], 1, b"", message)):
+                self.assertIn("sessions: 0", self.ok("status"))
+                self.assertEqual(self.ok("session_list"), "no sessions")
+                self.assertFalse(M.has_session("demo"))
+        for failure in (
+            PermissionError(13, "sensitive"),
+            subprocess.TimeoutExpired("sensitive", 3),
+            subprocess.CompletedProcess([], 1, b"", b"error connecting to sensitive (Permission denied)"),
+        ):
+            with patch.object(M, "tmux_run", side_effect=[failure] * 3):
+                status = self.ok("status")
+                self.assertIn("sessions: unavailable", status)
+                self.assertNotIn("sessions: 0", status)
+                self.assertIn("unavailable", self.refused("session_list"))
+                self.assertIn("unavailable", self.refused("session_start", name="demo"))
+                self.assertNotIn("sensitive", status + self.errors.getvalue())
+
+    def test_F3_pane_and_cleanup_errors(self):
+        listed = subprocess.CompletedProcess([], 0, b"demo\tdate\tshell", b"")
+        for failure in (
+            subprocess.TimeoutExpired("sensitive", 3),
+            subprocess.CompletedProcess([], 1, b"", b"sensitive"),
+        ):
+            with patch.object(M, "tmux_run", side_effect=[listed, failure, failure, failure]), patch.object(M, "tmux"):
+                self.assertEqual(self.refused("session_list").split(" (")[0], "refused: sessions: unavailable")
+                self.assertEqual(M.via_tmux([], self.tmp, 0), (None, "", "", True))
+        self.assertIn("cleanup", self.errors.getvalue())
+        self.assertNotIn("sensitive", self.errors.getvalue())
+
+    def test_awake_metadata(self):
+        self.assertIn("not keeping", self.ok("keep_awake", mode="status"))
+        path = Path(M.state_path("caffeinate.json"))
+        path.write_text("null")
+        with patch.object(subprocess, "Popen") as start:
+            for mode in ("on", "off"):
+                self.assertIn("metadata unavailable", self.refused("keep_awake", mode=mode))
+            start.assert_not_called()
+        self.assertEqual(path.read_text(), "null")
+
+    def test_F3_metadata_and_exit_state(self):
+        self.assertEqual(M.session_mode("demo"), "unsandboxed")
+        self.assertIsNone(M.read_rc("demo"))
+        self.assertFalse(self.errors.getvalue())
+        Path(M.state_path("jobs", "demo.json")).write_text("null")
+        self.assertEqual(M.session_mode("demo"), "unsandboxed")
+        self.assertIn("metadata", self.errors.getvalue())
+        with patch.object(M, "has_session", return_value=True), patch.object(M, "tmux") as send:
+            self.refused("session_send", name="demo", text="sensitive")
+            send.assert_not_called()
+        with patch("builtins.open", side_effect=PermissionError(13, "sensitive")):
+            self.assertEqual(M.read_rc("demo"), "unknown")
+        Path(M.rc_file("demo")).write_text("sensitive")
+        with patch.object(M, "pane_info", return_value=(0, 0, "sh", False)):
+            self.assertEqual(M.session_state("demo"), "job exit unavailable")
+        Path(M.state_path("jobs", "demo.json")).write_text('{"command":"echo"}')
+        with (
+            patch.object(M, "has_session", return_value=True),
+            patch.object(M, "baseline"),
+            patch.object(M, "wait_for") as wait,
+            patch.object(M, "render"),
+        ):
+            M.t_session_read({"name": "demo", "wait_s": 1})
+            wait.assert_called_once()
+        self.assertIn("exit", self.errors.getvalue())
+        self.assertNotIn("sensitive", self.errors.getvalue())
+
+    @unittest.skipUnless(HAVE_TMUX, "needs tmux")
+    def test_F1_transient_exit_read_and_failed_output(self):
+        real_open = open
+        failures = []
+
+        def read(file, *args, **kwargs):
+            if str(file).endswith(".rc") and not failures:
+                failures.append(file)
+                raise PermissionError(13, "sensitive")
+            if str(file).endswith(".out"):
+                raise PermissionError(13, "sensitive")
+            return real_open(file, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=read):
+            result = M.via_tmux(["/bin/sh", "-c", "echo hello; exit 3"], self.tmp, 5, merge=True)
+        self.assertEqual(result, (3, "", "", False))
+        self.assertIn("exit marker", self.errors.getvalue())
+        self.assertIn("output unavailable", self.errors.getvalue())
+        self.assertNotIn("sensitive", self.errors.getvalue())
+
+    @unittest.skipUnless(HAVE_TMUX, "needs tmux")
+    def test_F1_cleanup_preserves_result(self):
+        M.cleanup_file(os.path.join(self.tmp, "absent"))
+        self.assertFalse(self.errors.getvalue())
+        with patch.object(os, "remove", side_effect=PermissionError(13, "sensitive")):
+            result = self.ok("run", command="echo finished; exit 3")
+        self.assertIn("exit 3", result)
+        self.assertIn("finished", result.splitlines())
+        self.assertIn("cleanup", self.errors.getvalue())
+        self.assertNotIn("sensitive", result + self.errors.getvalue())
+
+
 @unittest.skipUnless(HAVE_TMUX, "needs tmux")
 class Status(Base):
     def test_disabled_selftest_cannot_report_success(self):
