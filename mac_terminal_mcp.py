@@ -398,6 +398,8 @@ def audit_args(name: str, a: dict) -> dict:
             out[k] = {"chars": len(v), "sha256": hashlib.sha256(v.encode("utf-8")).hexdigest()[:16]}
         elif isinstance(v, str):
             out[k] = redact(v)[:2000]
+        elif isinstance(v, (list, dict)):
+            out[k] = "invalid argument type"
         else:
             out[k] = v
     return out
@@ -1239,29 +1241,6 @@ def s_arg(a: dict, key: str, required: bool = False, maxlen: int = 4000) -> str 
     return v
 
 
-def n_arg(a: dict, key: str, default, lo, hi):
-    v = a.get(key, default)
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise Refused(f"{key} must be a number")
-    if not lo <= v <= hi:
-        raise Refused(f"{key} must be between {lo} and {hi}")
-    return v
-
-
-def b_arg(a: dict, key: str, default: bool) -> bool:
-    v = a.get(key, default)
-    if not isinstance(v, bool):
-        raise Refused(f"{key} must be true or false")
-    return v
-
-
-def e_arg(a: dict, key: str, choices: tuple, default: str) -> str:
-    v = a.get(key, default)
-    if v not in choices:
-        raise Refused(f"{key} must be one of {', '.join(choices)}")
-    return v
-
-
 def cwd_arg(a: dict) -> str:
     c = path_arg(a, "cwd") if a.get("cwd") else policy()["default_cwd"]
     if not os.path.isdir(c):
@@ -1398,9 +1377,11 @@ FENCED_HINT = (
 def t_run(a: dict) -> str:
     cmd = s_arg(a, "command", required=True, maxlen=20000)
     cwd = cwd_arg(a)
-    timeout = n_arg(a, "timeout_s", 30, 1, policy()["run_timeout_max_s"])
+    timeout = a.get("timeout_s", 30)
+    if timeout > policy()["run_timeout_max_s"]:
+        raise Refused("timeout_s exceeds the configured limit")
     deny_check(cmd)
-    route = route_for(b_arg(a, "outside_sandbox", False), s_arg(a, "why", maxlen=300))
+    route = route_for(a.get("outside_sandbox", False), s_arg(a, "why", maxlen=300))
     capped = max(1, min(timeout, remaining() - 3))
     capped_note = f"\n(the timeout was cut to {capped:.0f} s: a call has 60 s in all)" if capped < timeout else ""
     timeout = capped
@@ -1482,8 +1463,6 @@ def has_session(name: str) -> bool:
 
 def name_arg(a: dict, must_exist: bool) -> str:
     n = s_arg(a, "name", required=True, maxlen=40)
-    if not NAME_RE.match(n):
-        raise Refused("name: letters, digits, '-' and '_' only, up to 40")
     if must_exist and not has_session(n):
         raise Refused(f"no session {n} (session_list shows them)")
     return n
@@ -1684,11 +1663,11 @@ def t_session_start(a: dict) -> str:
         command = None
     if command is not None:
         deny_check(command)
-    wait_s = n_arg(a, "wait_s", 10 if command else 1, 0, 40)
+    wait_s = a.get("wait_s", 10 if command else 1)
     lines = a.get("lines", 80)
     until = until_arg(a)
-    route = route_for(b_arg(a, "outside_sandbox", False), s_arg(a, "why", maxlen=300))
-    record_output = b_arg(a, "record_output", False)
+    route = route_for(a.get("outside_sandbox", False), s_arg(a, "why", maxlen=300))
+    record_output = a.get("record_output", False)
     start_session(name, cwd, command, route, record_output)
     wait_s = max(0, min(wait_s, remaining() - 4))
     why = wait_for(name, None, wait_s, until) if command else (time.sleep(min(wait_s, 1.0)) or "")
@@ -1702,10 +1681,8 @@ def t_session_send(a: dict) -> str:
     key = s_arg(a, "key", maxlen=20)
     if text is None and key is None:
         raise Refused("give text, key, or both")
-    if key is not None and key not in KEYS:
-        raise Refused(f"key must be one of {', '.join(KEYS)}")
-    enter = b_arg(a, "enter", True)
-    wait_s = n_arg(a, "wait_s", 3, 0, 40)
+    enter = a.get("enter", True)
+    wait_s = a.get("wait_s", 3)
     lines = a.get("lines", 80)
     until = until_arg(a)
     if text is not None:
@@ -1713,7 +1690,7 @@ def t_session_send(a: dict) -> str:
     # What typing here can do is bounded by the session's own sandbox, fixed when it started. Into an unsandboxed
     # session (outside_sandbox, or one this server didn't start) every call says so again, with its own why (v0.7).
     mode = session_mode(name)
-    outside = b_arg(a, "outside_sandbox", False)
+    outside = a.get("outside_sandbox", False)
     why = (s_arg(a, "why", maxlen=300) or "").strip()
     if mode == "unsandboxed":
         if not policy()["allow_outside_sandbox"]:
@@ -1798,7 +1775,7 @@ def read_recording(name: str, cursor: str, wait_s: float, until) -> str:
 def t_session_read(a: dict) -> str:
     name = name_arg(a, must_exist=True)
     lines = a.get("lines", 120)
-    wait_s = n_arg(a, "wait_s", 0, 0, 40)
+    wait_s = a.get("wait_s", 0)
     until = until_arg(a)
     cursor = s_arg(a, "cursor", maxlen=40)
     if cursor is not None:
@@ -2166,11 +2143,11 @@ def t_write_file(a: dict) -> str:
         raise Refused("content must be a string")
     if len(content) > 2_000_000:
         raise Refused("content is larger than 2 MB")
-    mode = e_arg(a, "mode", ("create", "overwrite", "append"), "create")
+    mode = a.get("mode", "create")
     refuse_protected(path)
     parent = os.path.dirname(path)
     make = not os.path.isdir(parent)
-    if make and not b_arg(a, "make_dirs", False):
+    if make and not a.get("make_dirs", False):
         raise Refused(f"{parent} does not exist (make_dirs=true creates it)")
     if os.path.isdir(path):
         raise Refused(f"{path} is a directory")
@@ -2253,7 +2230,7 @@ def t_edit_file(a: dict) -> str:
         raise Refused("old_string and new_string are the same: nothing to change")
     if len(old) + len(new) > 2_000_000:
         raise Refused("old_string + new_string are larger than 2 MB: use write_file")
-    every = b_arg(a, "replace_all", False)
+    every = a.get("replace_all", False)
     refuse_protected(path)
     if not os.path.isfile(path):
         raise Refused(f"{path} is not a file (write_file creates one)")
@@ -2376,7 +2353,7 @@ def _is_caffeinate(pid) -> bool:
 
 
 def t_keep_awake(a: dict) -> str:
-    mode = e_arg(a, "mode", ("on", "off", "status"), "on")
+    mode = a.get("mode", "on")
     st = state_path("caffeinate.json")
     cur = load_json(st, {}, required_if_present=True)
     alive = _is_caffeinate(cur.get("pid"))
@@ -2395,7 +2372,7 @@ def t_keep_awake(a: dict) -> str:
     exe = "/usr/bin/caffeinate"
     if not os.access(exe, os.X_OK):
         raise Refused("no /usr/bin/caffeinate (macOS only)")
-    hours = n_arg(a, "hours", 0, 0, 24)
+    hours = a.get("hours", 0)
     r = subprocess.run(["/usr/bin/pgrep", "-u", str(os.geteuid()), "-x", "Claude"], stdout=PIPE, stderr=DEVNULL)
     pids = r.stdout.decode().split()
     claude_pid = int(pids[0]) if pids else None
@@ -2558,7 +2535,7 @@ def _o(props: dict, required=()) -> dict:
     return {"type": "object", "additionalProperties": False, "properties": props, "required": list(required)}
 
 
-NAME = {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,40}$", "description": "session name"}
+NAME = {"type": "string", "pattern": NAME_RE.pattern, "description": "session name"}
 WAIT = {"type": "number", "minimum": 0, "maximum": 40, "description": "seconds to wait for output first"}
 UNTIL = {
     "type": "string",
@@ -2882,6 +2859,41 @@ def tools() -> list:
     ]
 
 
+def validated_arguments(schema: dict, supplied: dict) -> dict:
+    """Check the schema subset used by tools before any handler can act."""
+    for key in schema["required"]:
+        if key not in supplied:
+            raise Refused(f"{key} is required")
+    args = supplied.copy()
+    for key, value in supplied.items():
+        spec = schema["properties"][key]
+        kind = spec["type"]
+        if kind == "string":
+            if not isinstance(value, str):
+                raise Refused(f"{key} must be a string")
+            if "maxLength" in spec and len(value) > spec["maxLength"]:
+                raise Refused(f"{key} is too long")
+            if "pattern" in spec and not re.fullmatch(spec["pattern"], value):
+                raise Refused(f"{key} has an invalid format")
+            if "enum" in spec and value not in spec["enum"]:
+                raise Refused(f"{key} must be one of {', '.join(spec['enum'])}")
+        elif kind == "boolean":
+            if not isinstance(value, bool):
+                raise Refused(f"{key} must be true or false")
+        elif kind in ("integer", "number"):
+            if type(value) not in (int, float):
+                raise Refused(f"{key} must be a number")
+            if kind == "integer":
+                if isinstance(value, float) and not value.is_integer():
+                    raise Refused(f"{key} must be an integer")
+                args[key] = int(value)
+            if not spec["minimum"] <= value <= spec["maximum"]:
+                raise Refused(f"{key} must be between {spec['minimum']} and {spec['maximum']}")
+        else:
+            raise Refused(f"unsupported type for {key}")
+    return args
+
+
 def call(name: str, a, meta=None) -> str:
     if name not in TOOLS:
         raise Refused(f"unknown tool {name!r}")
@@ -2915,17 +2927,7 @@ def call(name: str, a, meta=None) -> str:
         raise Refused(audit_failure("start", e) + ". The audit log is not writable so nothing ran") from e
     result = "error"
     try:
-        # A session can act before it renders output. Validate line counts before dispatch.
-        args = a.copy()
-        for key, value in a.items():
-            spec = schema["properties"][key]
-            if spec["type"] == "integer":
-                if type(value) is not int and not (isinstance(value, float) and value.is_integer()):
-                    raise Refused(f"{key} must be an integer")
-                if not spec["minimum"] <= value <= spec["maximum"]:
-                    raise Refused(f"{key} must be between {spec['minimum']} and {spec['maximum']}")
-                args[key] = int(value)
-        out = fn(args)
+        out = fn(validated_arguments(schema, a))
         result = "ok"
         return out
     except Refused as e:
@@ -2980,7 +2982,7 @@ def handle(msg: dict) -> dict | None:
         if method == "tools/call":
             p = msg.get("params") or {}
             try:
-                text = call(p.get("name"), p.get("arguments") or {}, p.get("_meta"))
+                text = call(p.get("name"), p.get("arguments", {}), p.get("_meta"))
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}}
             except Refused as e:
                 return {

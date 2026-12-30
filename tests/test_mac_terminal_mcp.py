@@ -106,6 +106,31 @@ class Base(unittest.TestCase):
 
 
 class Protocol(Base):
+    def test_invalid_requests_have_no_effects(self):
+        self.refused("write_file", path="file", content=[{"value": "private-marker"}])
+        self.assertNotIn("private-marker", Path(M.state_path("audit.jsonl")).read_text())
+        for value in (False, [], 0, "", None):
+            with patch.dict(M.TOOLS, {"keep_awake": (self.fail, *M.TOOLS["keep_awake"][1:])}):
+                message = {"name": "keep_awake", "arguments": value}
+                result = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": message})["result"]
+                self.assertIn("arguments must be an object", result["content"][0]["text"])
+        M.policy()
+        path = Path(M.state_path("caffeinate.json"))
+        path.write_text('{"pid":123}')
+        with patch.object(M, "_is_caffeinate", return_value=True), patch.object(os, "kill") as kill:
+            self.refused("keep_awake", hours=25)
+            kill.assert_not_called()
+        self.assertEqual(path.read_text(), '{"pid":123}')
+        for tool, args in (
+            ("run", {"command": "echo bad", "cwd": False}),
+            ("write_file", {"path": "file", "content": "", "make_dirs": 0}),
+            ("notify", {"title": "a"}),
+            ("session_start", {"name": "bad!"}),
+            ("keep_awake", {"mode": "bad"}),
+        ):
+            with patch.dict(M.TOOLS, {tool: (self.fail, *M.TOOLS[tool][1:])}):
+                self.refused(tool, **args)
+
     def test_integer_fields_refuse_before_dispatch(self):
         listed = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
         fields = {
@@ -127,14 +152,15 @@ class Protocol(Base):
                 attempts.append(args)
                 return "called"
 
+            required = {"path": "example"} if tool == "read_file" else {"name": "example"}
             with patch.dict(M.TOOLS, {tool: (handler, *M.TOOLS[tool][1:])}):
                 for invalid in (1.5, True, "2", None, 0, maximum + 1):
                     with self.subTest(tool=tool, field=field, value=invalid):
-                        self.assertIn(field, self.refused(tool, **{field: invalid}))
+                        self.assertIn(field, self.refused(tool, **required, **{field: invalid}))
                         self.assertFalse(attempts)
                 self.assertEqual((spec["minimum"], spec["maximum"]), (1, maximum))
                 for valid in (1.0, maximum):
-                    self.ok(tool, **{field: valid})
+                    self.ok(tool, **required, **{field: valid})
                     self.assertIs(type(attempts[-1][field]), int)
                     self.assertEqual(attempts[-1][field], valid)
         log = Path(self.tmp, "state", "audit.jsonl")
