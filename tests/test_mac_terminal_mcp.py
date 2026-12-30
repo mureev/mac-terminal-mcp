@@ -219,7 +219,7 @@ class Run(Base):
         self.assertIn("exit 3", t)
         self.assertIn(self.home, t)
 
-    def test_timeout_kills_the_group(self):
+    def test_F1_timeout_kills_the_group(self):
         t0 = time.monotonic()
         t = self.ok("run", command="sleep 30 & sleep 30; echo never", timeout_s=1)
         self.assertIn("TIMED OUT", t)
@@ -364,7 +364,7 @@ class Edit(Base):
         self.assertIn("20000 replacements", result)
         self.assertEqual(self.text(), "row = 1\n" * 20000)
 
-    def test_exact_unique_and_replace_all(self):
+    def test_F2_exact_unique_and_replace_all(self):
         t = self.ok("edit_file", path=self.f, old_string="def a():\n    return 1", new_string="def a():\n    return 2")
         self.assertIn("1 replacement at line 1", t)
         self.assertIn("     2\t    return 2", t)                   # shows the result, numbered
@@ -613,7 +613,7 @@ class Sessions(Base):
         self.ok("session_stop", name="job1")
         self.assertEqual(self.ok("session_list"), "no sessions")
 
-    def test_long_job_then_read_until_finished(self):
+    def test_F3_long_job_then_read_until_finished(self):
         t = self.ok("session_start", name="slow", command="sleep 3; echo late", wait_s=0.5)
         self.assertIn("job running", t)
         t = self.ok("session_read", name="slow", wait_s=15)
@@ -668,13 +668,13 @@ class MacOnly(Base):
             self.ok("keep_awake", mode="on", hours=1)
             self.assertTrue(waited.wait(2))
 
-    def test_keep_awake_cycle(self):
+    def test_F5_keep_awake_cycle(self):
         self.ok("keep_awake", mode="on", hours=0.01)
         self.assertIn("keeping the Mac awake", self.ok("keep_awake", mode="status"))
         self.assertIn("released", self.ok("keep_awake", mode="off"))
         self.assertIn("not keeping", self.ok("keep_awake", mode="status"))
 
-    def test_open_refusals(self):
+    def test_F5_open_refusals(self):
         self.refused("open", target="file:///etc/passwd")
         self.refused("open", target="~/.ssh")
         self.refused("open", app="Bad;App")
@@ -1374,7 +1374,7 @@ class ProtectedWrites(Base):
         self.assertIn("a denied path", self.refused("write_file", path=os.path.join(self.tmp, "state", "x"),
                                                     content="x"))
 
-    def test_edit_file_refuses_each_kind(self):
+    def test_F2_edit_file_refuses_each_kind(self):
         for t in self.targets()[:-2]:                                       # all but tmux and /usr/local
             os.makedirs(os.path.dirname(t), exist_ok=True)
             with open(t, "w") as f:
@@ -1543,6 +1543,41 @@ class MacSandbox(Base):
         p = os.path.join(os.path.expanduser("~"), f".mac-terminal-test-probe-{os.getpid()}")
         self.addCleanup(lambda: os.path.exists(p) and os.remove(p))
         return p
+
+    def test_F1_desktop_demo(self):
+        target = Path(self.proj) / ".envrc"
+        calls = [
+            (
+                "initialize",
+                {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "demo", "version": "1"}},
+            ),
+            ("notifications/initialized", {}),
+            ("tools/call", {"name": "run", "arguments": {"command": "/usr/bin/uname -s", "why": "Identify the host"}}),
+            ("tools/call", {"name": "write_file", "arguments": {"path": str(target), "content": "# demo"}}),
+        ]
+        lines = []
+        for i, (method, params) in enumerate(calls):
+            message = {"jsonrpc": "2.0", "method": method, "params": params}
+            if method != "notifications/initialized":
+                message["id"] = i
+            lines.append(json.dumps(message))
+        run = subprocess.run(
+            [sys.executable, "-I", "-B", SERVER_PY],
+            input="\n".join(lines) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=True,
+        )
+        init, command, write = [json.loads(line)["result"] for line in run.stdout.splitlines()]
+        self.assertEqual(init["serverInfo"]["name"], M.APP)
+        output = command["content"][0]["text"]
+        self.assertIn("exit 0", output)
+        self.assertIn("fenced: macOS sandbox", output)
+        self.assertIn("Darwin", output.splitlines())
+        self.assertTrue(write["isError"])
+        self.assertIn("protected_writes", write["content"][0]["text"])
+        self.assertFalse(target.exists())
 
     def test_F2_pdf_in_seatbelt(self):
         Office.test_pdf(self)

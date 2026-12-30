@@ -2,6 +2,8 @@
 
 The reasoning behind Mac Terminal MCP (Mac Ops until 0.7), oldest first. The changelog says *what* changed; this says *why*.
 
+The comparisons below describe the versions reviewed at the time. See the [current guide](../README.md) for choosing a tool today.
+
 **Build rather than install (2026-10-31).** Desktop Commander does the job functionally, but its guardrails don't
 hold, it reports home by default, and it brings 650 npm packages onto a laptop that holds production credentials
 (`desktop-commander-audit-2026-10-31.md`). Mac Ops is one stdlib-only Python file, run by the system Python, so
