@@ -1110,14 +1110,15 @@ class Installer(unittest.TestCase):
             script.chmod(0o700)
         env = dict(self.env, SKIP_APP_CONTROL="", FAKE=str(tools), PATH=str(tools) + ":/usr/bin:/bin")
         original = Path(self.cfg).read_bytes()
-        for answer in ("no", "N", "maybe", "yes", ""):
+
+        def prompt(answer, *flags):
             state.touch()
             actions.unlink(missing_ok=True)
             master, slave = os.openpty()
             try:
                 os.write(master, (answer + "\n").encode())
-                r = subprocess.run(
-                    ["/bin/bash", str(self.source / "install.sh"), "--remove", "--keep-copy"],
+                return subprocess.run(
+                    ["/bin/bash", str(self.source / "install.sh"), *flags],
                     env=env,
                     stdin=slave,
                     capture_output=True,
@@ -1126,6 +1127,13 @@ class Installer(unittest.TestCase):
             finally:
                 os.close(master)
                 os.close(slave)
+
+        source = self.source / "policy.json"
+        source.write_text("{")
+        self.assertNotEqual(prompt("yes", "--skip-tests").returncode, 0)
+        self.assertFalse(actions.exists())
+        for answer in ("no", "N", "maybe", "yes", ""):
+            r = prompt(answer, "--remove", "--keep-copy")
             if answer in ("yes", ""):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(actions.read_text().splitlines(), ["quit", "reopen"])
@@ -1276,6 +1284,51 @@ class Installer(unittest.TestCase):
                 self.assertEqual(list(self.inst.iterdir()), [marker])
                 self.assertEqual(marker.read_text(), "original")
                 self.assertFalse((Path(self.dest) / "backups").exists())
+
+    def test_F4_check_uses_installed_settings_and_removal_needs_no_source_policy(self):
+        source = self.source / "policy.json"
+        original = json.loads(source.read_text())
+        original.update(
+            state_dir=str(Path(self.t) / "installed-state"),
+            sandbox_selftest=False,
+            protected_folders=["~/installed-folder"],
+        )
+        source.write_text(json.dumps(original))
+        self.assertEqual(self.sh("--skip-tests").returncode, 0)
+        source.write_text(
+            json.dumps(
+                dict(
+                    original,
+                    state_dir="~/other-state",
+                    tmux_socket="other-socket",
+                    protected_folders=["~/other-folder"],
+                )
+            )
+        )
+        tmux = self.source / "tmux"
+        tmux.write_text(
+            '#!/bin/bash\nif [[ "$1" == -V ]]; then echo version; exit; fi\necho "$2" >> "$HOME/lookups"\necho "private-error" >&2\nexit 1\n'
+        )
+        tmux.chmod(0o700)
+        env = dict(self.env, PATH=str(self.source) + ":" + self.env["PATH"])
+        r = self.sh("--check", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("installed-state", r.stdout)
+        self.assertIn("installed-folder", r.stdout)
+        self.assertNotIn("other-state", r.stdout)
+        self.assertNotIn("other-folder", r.stdout)
+        self.assertIn("sessions: unavailable", r.stdout)
+        self.assertNotIn("private-error", r.stdout + r.stderr)
+        lookups = (Path(self.home) / "lookups").read_text().splitlines()
+        self.assertIn(original["tmux_socket"], lookups)
+        self.assertNotIn("other-socket", lookups)
+        source.write_text("{")
+        self.assertEqual(self.sh("--remove", "--keep-copy").returncode, 0)
+        self.assertTrue((self.inst / "policy.json").exists())
+        self.assertEqual(self.servers(), {"other": {"command": "keep-me"}})
+        source.unlink()
+        self.assertEqual(self.sh("--remove").returncode, 0)
+        self.assertFalse(self.inst.exists())
 
     def test_F4_duplicate_policy_keys_block_staging_and_check(self):
         source = self.source / "policy.json"
