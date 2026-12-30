@@ -2,14 +2,8 @@
 """mac_terminal_mcp.py — Mac Terminal MCP: a sandboxed terminal for Claude on your Mac. A local MCP server (stdio,
 standard library only). Renamed from Mac Ops in 0.7.
 
-Installed by install.sh as the "mac-terminal" entry of Claude desktop, from a READ-ONLY COPY:
-
-  "mac-terminal": {"command": "/usr/bin/python3",
-                   "args": ["-I", "-B", "~/.config/claude-mcp/mac-terminal/mac_terminal_mcp.py"],
-                   "env": {"MAC_TERMINAL_POLICY": "~/.config/claude-mcp/mac-terminal/policy.json"}}
-
-Why a copy: the repository folder is writable by every Claude session connected to it. Claude desktop runs the copy
-with the system Python (-I -B), so a change here goes live only when install.sh runs again.
+install.sh registers the installed copy in Claude Desktop with absolute paths and
+/usr/bin/python3 -I -B. Edits to the checkout do not update a running server.
 
 Tools (every call is written to the audit log before it runs; docs/runbook.md has the safety model):
   run                        one shell command, up to 45 s, no stdin
@@ -236,18 +230,50 @@ def is_legacy(k: str) -> bool:
     return k in LEGACY_KEYS or k.startswith(("confirm_", "grant_")) or k.endswith("_minutes")
 
 
+def unique_policy_keys(pairs: list) -> dict:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate key")
+    return values
+
+
+def read_policy(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            given = json.load(f, object_pairs_hook=unique_policy_keys)
+    except (OSError, ValueError, RecursionError):
+        raise SystemExit("Cannot read policy. Check the file, permissions, JSON and duplicate keys.") from None
+    if not isinstance(given, dict):
+        raise SystemExit("policy must be a JSON object")
+    return given
+
+
+def validate_policy_fields(values: dict) -> None:
+    for key, default in DEFAULT_POLICY.items():
+        value = values[key]
+        if isinstance(default, list):
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise SystemExit(f"policy {key} must be a list of strings")
+            if key in ("shell", "session_shell") and (not value or not value[0]):
+                raise SystemExit(f"policy {key} needs a program")
+        elif isinstance(default, str) and not isinstance(value, str):
+            raise SystemExit(f"policy {key} must be a string")
+        elif type(default) is int and (type(value) is not int or value < 1):
+            raise SystemExit(f"policy {key} must be a positive integer")
+        elif type(default) is bool and type(value) is not bool:
+            raise SystemExit(f"policy {key} must be true or false")
+    if values["sandbox_fail"] not in ("refuse", "unsandboxed"):
+        raise SystemExit("policy sandbox_fail must be refuse or unsandboxed")
+
+
 def load_policy(path: str | None) -> dict:
     p = json.loads(json.dumps(DEFAULT_POLICY))
     legacy = []
-    if path and os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            given = json.load(f)
-        if not isinstance(given, dict):
-            raise SystemExit(f"policy {path}: not a JSON object")
+    if path is not None:
+        given = read_policy(path)
         unknown = {k for k in given if k not in DEFAULT_POLICY and k != "_comment" and not is_legacy(k)}
         if unknown:
             raise SystemExit(f"policy {path}: unknown keys {sorted(unknown)}")
-        given = dict(given)
         if "always_ask_paths" in given and "protected_paths" not in given:
             given["protected_paths"] = given.pop("always_ask_paths")  # 0.6's name for the same list
             legacy.append("always_ask_paths is read as protected_paths")
@@ -255,15 +281,11 @@ def load_policy(path: str | None) -> dict:
         if old:
             legacy.insert(0, "ignored: " + ", ".join(old))
         p.update({k: v for k, v in given.items() if k in DEFAULT_POLICY})
+        validate_policy_fields(p)
         if legacy:  # a 0.6 copy: its lists lack what 0.7 protects, so add it
             for k in ("deny_paths", "protected_paths", "protected_writes"):
                 p[k] = list(p[k]) + [x for x in DEFAULT_POLICY[k] if x not in p[k]]
             legacy.append("deny_paths, protected_paths and protected_writes include 0.7's defaults")
-    if p["sandbox_fail"] not in ("refuse", "unsandboxed"):
-        raise SystemExit(f"policy {path}: sandbox_fail must be refuse or unsandboxed")
-    for k in ("network", "allow_outside_sandbox", "sandbox_selftest"):
-        if not isinstance(p[k], bool):
-            raise SystemExit(f"policy {path}: {k} must be true or false")
     for k in ("default_cwd", "state_dir"):
         p[k] = os.path.realpath(os.path.expanduser(p[k]))
     for k in ("protected_folders", "protected_paths", "fence_writable"):
@@ -284,7 +306,7 @@ def load_policy(path: str | None) -> dict:
 def policy() -> dict:
     global _P
     if _P is None:
-        _P = load_policy(os.environ.get(f"{APP_ENV}_POLICY") or os.path.join(HERE, "policy.json"))
+        _P = load_policy(os.environ.get(f"{APP_ENV}_POLICY", os.path.join(HERE, "policy.json")))
         reset_state()
     return _P
 

@@ -294,6 +294,44 @@ class Protocol(Base):
         lines = [json.loads(x) for x in p.stdout.splitlines()]
         self.assertEqual([x["id"] for x in lines], [1, 2])
 
+    def test_policy_is_required_before_handshake(self):
+        def launch():
+            return subprocess.run(
+                [sys.executable, "-I", "-B", SERVER_PY],
+                input='{"jsonrpc":"2.0","id":1,"method":"initialize"}\n',
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        self.set_policy(network=False, allow_outside_sandbox=False)
+        self.assertFalse(M.policy()["network"])
+        self.assertFalse(M.policy()["allow_outside_sandbox"])
+        self.assertIn("serverInfo", launch().stdout)
+        policy = Path(self.policy_file)
+        policy.unlink()
+        for data in (
+            None,
+            '{"deny_paths":"private-value"}',
+            '{"deny_paths":[false]}',
+            '{"shell":[]}',
+            '{"network":false,"network":true}',
+            '{"private-value":',
+        ):
+            if data is not None:
+                policy.write_text(data)
+            result = launch()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("policy", result.stderr)
+            self.assertNotIn("private-value", result.stderr)
+        self.assertTrue(M.load_policy(None)["network"])
+
+    def test_default_policy_matches_distribution(self):
+        public = json.loads((Path(ROOT) / "policy.json").read_text())
+        public.pop("_comment")
+        self.assertEqual(public, M.DEFAULT_POLICY)
+
     def test_bad_policy_key_stops_the_server(self):
         with open(self.policy_file, "w") as f:
             json.dump({"shel": ["/bin/sh", "-c"]}, f)
@@ -1213,6 +1251,28 @@ class Installer(unittest.TestCase):
                 self.assertEqual(list(self.inst.iterdir()), [marker])
                 self.assertEqual(marker.read_text(), "original")
                 self.assertFalse((Path(self.dest) / "backups").exists())
+
+    def test_F4_duplicate_policy_keys_block_staging_and_check(self):
+        source = self.source / "policy.json"
+        original = source.read_bytes()
+        self.assertEqual(self.sh("--skip-tests").returncode, 0)
+        installed = self.inst / "policy.json"
+        before = installed.read_bytes()
+        config = Path(self.cfg).read_bytes()
+        duplicate = '{"network":false,"network":true}'
+        source.write_text(duplicate)
+        for option in ("--skip-tests", "--check"):
+            r = self.sh(option)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("Duplicate", r.stderr)
+            self.assertEqual(installed.read_bytes(), before)
+            self.assertEqual(Path(self.cfg).read_bytes(), config)
+        source.write_bytes(original)
+        installed.chmod(0o600)
+        installed.write_text(duplicate)
+        r = self.sh("--check")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Installed policy matches", r.stdout)
 
     def test_check_compares_entry_and_installed_policy_without_echoing_arguments(self):
         r = self.sh("--skip-tests")

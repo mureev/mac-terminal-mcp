@@ -195,6 +195,11 @@ An unsandboxed command as the owner can still replace the files or policy. It ca
 folders. The deny lists reject selected command text including remote login tools. They cannot prevent
 remote access in general.
 
+**Startup policy.** The server must read the configured policy file (by default `policy.json` next
+to the server) before it answers the client. A missing file, duplicate JSON key or malformed list
+stops startup. Restore your reviewed policy before reconnecting. Omitted settings still use built-in
+defaults. Review them before using a partial policy.
+
 **Local audit.** `~/.local/state/mac-terminal/audit.jsonl` contains client names and arguments with
 best-effort masking. Keep secrets out of calls. A failed start record prevents tool execution. End records
 (outcome, duration, route and for `run` exit and timeout) are best effort. See `status` for counts.
