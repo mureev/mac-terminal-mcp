@@ -262,7 +262,7 @@ elif [ "$ST" = "Sandbox unverified (self-test disabled)" ]; then
 elif [ "$SANDBOX_FAIL" = unsandboxed ]; then
   warn "The sandbox self-test failed: $ST. Shell commands will run UNSANDBOXED (policy sandbox_fail: unsandboxed)."
 else
-  warn "The sandbox self-test failed: $ST. Ordinary shell commands will be refused until it passes (policy sandbox_fail: refuse); the file tools work. Claude can show why with status."
+  warn "The sandbox self-test failed: $ST. Ordinary shell commands will be refused until it passes (policy sandbox_fail: refuse). PDF reads also require a working fence. Claude can show why with status."
 fi
 
 say "Adding the server to the Claude desktop config"
