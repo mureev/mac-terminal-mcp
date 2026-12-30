@@ -1682,8 +1682,12 @@ class MacSandbox(Base):
 
     def test_git_works_but_dot_git_and_config_files_are_protected(self):
         shutil.rmtree(os.path.join(self.proj, ".git"))
-        subprocess.run("git init -q && git -c user.email=e@x -c user.name=n commit -q --allow-empty -m i",
-                       shell=True, cwd=self.proj, check=True)       # git init creates .git: unsandboxed, here
+        subprocess.run(["git", "init", "-q"], cwd=self.proj, check=True)
+        subprocess.run(
+            ["git", "-c", "user.email=e@x", "-c", "user.name=n", "commit", "-q", "--allow-empty", "-m", "i"],
+            cwd=self.proj,
+            check=True,
+        )
         t = self.ok("run", command="echo a > f && git add f && git -c user.email=e@x -c user.name=n commit -qm t "
                                    "&& echo commit-ok", cwd=self.proj)
         self.assertIn("commit-ok", t)
