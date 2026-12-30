@@ -195,6 +195,10 @@ An unsandboxed command as the owner can still replace the files or policy. It ca
 folders. The deny lists reject selected command text including remote login tools. They cannot prevent
 remote access in general.
 
+**Inspection.** `--check` compares the candidate with the installed copy. Its state folder, protected
+folders and session socket come from the installed policy. The check uses the tmux executable found by
+the installer. Removal and detaching work even if the source policy is missing or damaged.
+
 **Startup policy.** The server must read the configured policy file (by default `policy.json` next
 to the server) before it answers the client. A missing file, duplicate JSON key or malformed list
 stops startup. Restore your reviewed policy before reconnecting. Omitted settings still use built-in

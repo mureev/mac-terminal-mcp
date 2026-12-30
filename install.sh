@@ -22,10 +22,10 @@
 # What it does, in order:
 #   1. Checks /usr/bin/python3 (3.9 or newer), tmux (brew install tmux) and policy.json.
 #   2. Runs the tests (tmux sessions on a test socket, temporary folders and scratch probes).
-#   3. Quits Claude while its config is edited, so the app can't write an older copy back. Reopens it at the end.
-#   4. Stages the read-only copy (policy.json gets tmux's full path), checks it answers the MCP handshake, and
+#   3. Stages the read-only copy (policy.json gets tmux's full path), checks it answers the MCP handshake, and
 #      runs the sandbox self-test (if it fails, ordinary new shell requests are refused, or run unsandboxed if the policy's
 #      sandbox_fail says so; text file tools keep working).
+#   4. Quits Claude while its config is edited, so the app can't write an older copy back. Reopens it at the end.
 #   5. Backs up claude_desktop_config.json to ~/.config/claude-mcp/backups/, then publishes the copy and adds or replaces ONLY the
 #      mac-terminal entry (and removes an old mac-ops one). Every other entry is kept; the result is parsed back
 #      before it replaces the file.
@@ -74,13 +74,6 @@ TMUX_BIN="$(command -v tmux || true)"
 for c in /opt/homebrew/bin/tmux /usr/local/bin/tmux; do [ -z "$TMUX_BIN" ] && [ -x "$c" ] && TMUX_BIN="$c"; done
 # A policy.local.json next to policy.json (git-ignored) is installed instead of it: this Mac's own folders and paths.
 POLICY_SRC="$HERE/policy.json"; [ -f "$HERE/policy.local.json" ] && POLICY_SRC="$HERE/policy.local.json"
-pol() {  # pol KEY DEFAULT: a value of the policy being installed (lists joined with ", ")
-  "$PY" -I -c 'import json,os,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2], sys.argv[3]); print(", ".join(os.path.expanduser(x) for x in v) if isinstance(v, list) else os.path.expanduser(v))' "$POLICY_SRC" "$1" "$2"
-}
-PROTECTED="$(pol protected_folders "")"; PROTECTED="${PROTECTED:-none}"
-STATE="$(pol state_dir "~/.local/state/$NAME")"
-SOCKET="$(pol tmux_socket "$NAME")"
-
 STAGE=""; BK=""; REOPEN=0
 finish() {
   if [ -n "$STAGE" ]; then rm -rf "$STAGE"; fi
@@ -143,8 +136,7 @@ if [ "$MODE" = check ]; then
   say "Checking $TITLE (no changes)"
   ok "Python: $PY ($("$PY" -I -c 'import platform; print(platform.python_version())'))"
   [ -n "$TMUX_BIN" ] && ok "tmux: $TMUX_BIN ($("$TMUX_BIN" -V))" || warn "No tmux: sessions need it (brew install tmux)"
-  ok "policy: $POLICY_SRC"
-  ok "protected folders (never writable in the fence): $PROTECTED"
+  ok "Candidate policy: $POLICY_SRC"
   say "Installed copy ($INST)"
   if [ ! -d "$INST" ]; then
     warn "Not installed yet: run this script without --check"
@@ -155,15 +147,6 @@ if [ "$MODE" = check ]; then
   fi
   say "Claude config"
   edit_cfg check "$NAME"
-  say "State ($STATE)"
-  [ -f "$STATE/audit.jsonl" ] && ok "Audit log: $STATE/audit.jsonl ($(wc -l < "$STATE/audit.jsonl" | tr -d ' ') lines)" || ok "Audit log: created on first use"
-  CPID="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("pid",""))' "$STATE/caffeinate.json" 2>/dev/null || true)"
-  if [ -n "$CPID" ] && ps -p "$CPID" -o comm= 2>/dev/null | grep -q caffeinate; then ok "keep_awake: on (caffeinate pid $CPID)"; else ok "keep_awake: off"; fi
-  if [ -n "$TMUX_BIN" ] && "$TMUX_BIN" -L "$SOCKET" ls >/dev/null 2>&1; then
-    ok "sessions (tmux -L $SOCKET attach -t <name>):"; "$TMUX_BIN" -L "$SOCKET" ls | sed 's/^/      /'
-  else
-    ok "sessions: none"
-  fi
   say "Old $OLD_TITLE install (0.6 and before)"
   old_install
   exit 0
@@ -187,7 +170,7 @@ if [ "$MODE" = remove ]; then
       ok "Removed $INST"
     fi
   fi
-  ok "Kept $STATE (audit log, job results). Running tmux sessions are not touched: tmux -L $SOCKET ls"
+  ok "Kept audit history, job results and running tmux sessions."
   { has_entry "$OLD_NAME" || [ -d "$OLD_INST" ]; } && warn "An old $OLD_TITLE install is still there (bash install.sh --check shows it); not touched"
   exit 0
 fi
@@ -210,8 +193,6 @@ if [ "$TESTS" = 1 ]; then
   fi
 fi
 
-quit_claude
-edit_cfg validate "$NAME"
 say "Checking the candidate for $INST"
 mkdir -p "$DEST"; chmod 700 "$DEST"
 STAGE="$(mktemp -d "$DEST/.candidate-XXXXXXXX")"
@@ -240,6 +221,8 @@ else
   warn "The sandbox self-test failed: $ST. Ordinary shell commands will be refused until it passes (policy sandbox_fail: refuse). PDF reads also require a working fence. Claude can show why with status."
 fi
 
+quit_claude
+edit_cfg validate "$NAME"
 say "Adding the server to the Claude desktop config"
 backup_cfg
 edit_cfg set "$NAME"
@@ -260,6 +243,5 @@ say "Done"
 echo "  No server prompts. Check status for the current sandbox policy and optional guards."
 echo "  Defaults allow network access and edits to your work. The caller can request an unsandboxed"
 echo "  shell with a logged reason, independently of the self-test. The server does not verify consent."
-echo "  Watch Claude's sessions: tmux -L $SOCKET ls    then    tmux -L $SOCKET attach -t <name>   (detach: Ctrl-b d)"
-echo "  Audit log: $STATE/audit.jsonl"
+echo "  Run bash install.sh --check for the installed state folder and tmux sessions."
 [ "${REOPEN:-0}" = 1 ] || echo "  Restart Claude (Cmd+Q, then open it) to load the server."

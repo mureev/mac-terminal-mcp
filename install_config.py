@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -76,6 +77,74 @@ def read_config(p):
     return raw, cfg
 
 
+def check_sessions(tmux, socket):
+    if not tmux:
+        print("  ! sessions: unavailable (tmux missing)")
+        return
+    try:
+        result = subprocess.run([tmux, "-L", socket, "ls"], capture_output=True, timeout=5)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        print("  ! sessions: unavailable")
+        return
+    if not result.returncode:
+        print(f"  sessions (tmux -L {socket} attach -t <name>):")
+        print(result.stdout.decode("utf-8", "replace").rstrip())
+        return
+    message = result.stderr.strip()
+    if result.returncode == 1 and (
+        message.startswith(b"no server running on ")
+        or message == b"no sessions"
+        or (message.startswith(b"error connecting to ") and message.endswith(b"(No such file or directory)"))
+    ):
+        print("  sessions: none")
+    else:
+        print("  ! sessions: unavailable")
+
+
+def check_awake(state):
+    try:
+        data = json.loads((state / "caffeinate.json").read_bytes())
+        if data == {}:
+            return "off"
+        pid = data["pid"]
+        if type(pid) is not int or pid <= 0:
+            return "unavailable"
+    except FileNotFoundError:
+        return "off"
+    except (ValueError, KeyError, TypeError, OSError):
+        return "unavailable"
+    try:
+        proc = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+    if proc.returncode:
+        return "off" if proc.returncode == 1 and not proc.stderr else "unavailable"
+    return f"on (pid {pid})" if os.path.basename(proc.stdout.strip()) == b"caffeinate" else "off"
+
+
+def inspect_installation(actual, name, tmux):
+    try:
+        state = Path(actual.get("state_dir", f"~/.local/state/{name}")).expanduser()
+        socket = actual.get("tmux_socket", name)
+        folders = actual.get("protected_folders", [])
+        if not isinstance(socket, str) or not isinstance(folders, list):
+            raise TypeError
+        protected = ", ".join(str(Path(folder).expanduser()) for folder in folders)
+    except (TypeError, RuntimeError):
+        raise SystemExit("Cannot inspect installed policy settings.") from None
+    print(f"  Installed protected folders: {protected or 'none'}")
+    print(f"  Installed state: {state}")
+    try:
+        with (state / "audit.jsonl").open("rb") as log:
+            print(f"  Audit log: {sum(1 for _ in log)} lines")
+    except FileNotFoundError:
+        print("  Audit log: created on first use")
+    except OSError:
+        print("  ! Audit log: unavailable")
+    print(f"  keep_awake: {check_awake(state)}")
+    check_sessions(tmux, socket)
+
+
 def main(env):
     p, inst = Path(env["CFG"]), Path(env["INST"])
     name, action, old = env["NAME"], env["ACTION"], env["OLD_NAME"]
@@ -87,6 +156,7 @@ def main(env):
     raw, cfg = read_config(p)
     servers = cfg["mcpServers"]
     if action == "validate":
+        read_policy(Path(env["POLICY_SRC"]))
         return
 
     if action in ("stage", "check"):
@@ -108,7 +178,10 @@ def main(env):
                 print("  ✓ Installed policy matches")
             else:
                 print("  ! Installed policy differs: review before updating")
+            inspect_installation(actual, name, env["TMUX_BIN"])
         return
+    if action not in ("set", "remove"):
+        raise SystemExit("Unknown installer action.")
     if action == "set":
         check_directory(inst, env["SERVER_PY"])
         check_directory(inst.parent / old, "mac_ops_server.py")
