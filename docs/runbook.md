@@ -66,6 +66,7 @@ If the user keeps code somewhere else (`~/Developer`, `~/src`...), put that fold
 - **Update:** `git -C ~/mac-terminal-mcp pull --ff-only`, show the user what changed (`git log -p ORIG_HEAD..`), then
   `bash install.sh` again, under the same rules as installing. Nothing updates by itself: Claude desktop runs the
   installed copy, not the folder.
+- **Detach Desktop only:** `bash install.sh --remove --keep-copy` keeps the server and policy for other clients. Reinstalling also registers Desktop again.
 - **Remove:** This also breaks every other client using the same installed copy. `bash install.sh --remove`. Takes out the entry and the installed copy; keeps the audit log.
 - **From Mac Ops (0.6 and before):** installing replaces the `mac-ops` entry and removes its copy
   (`~/.config/claude-mcp/mac-ops/`). It leaves the old state folder with its audit log (`~/.local/state/mac-ops/`) and
@@ -87,7 +88,7 @@ the versions and a minimal synthetic example. Keep configs, logs and private pat
 ### Other MCP clients
 
 `install.sh` puts the read-only copy at `~/.config/claude-mcp/mac-terminal/` (and also adds the Claude desktop entry).
-Point any stdio MCP client at that copy, with the home folder written out:
+Use `--remove --keep-copy` to detach Desktop without breaking those clients. Point any stdio MCP client at that copy, with the home folder written out:
 
 ```json
 "mac-terminal": {

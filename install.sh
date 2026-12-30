@@ -9,6 +9,8 @@
 #   bash install.sh --check        change nothing: installed copy vs this folder, the Claude entry, tmux, the audit
 #                                  log, keep_awake, the sessions, and any old Mac Ops install
 #   bash install.sh --remove       remove the mac-terminal entry and its installed copy (keeps its state folder)
+#                                  Other clients will lose this server on restart. To keep the copy, use:
+#   bash install.sh --remove --keep-copy   remove only the Claude entry and keep the shared copy
 #   bash install.sh --skip-tests   install without running the tests first
 #
 # Why a copy. This folder is writable by every Claude session connected to it. If Claude desktop ran the server from
@@ -45,16 +47,20 @@ ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31mSTOPPED: %s\033[0m\n' "$*" >&2; exit 1; }
 
-MODE=install; TESTS=1
+MODE=install; TESTS=1; KEEP_COPY=0
 for a in "$@"; do
   case "$a" in
-    --check) MODE=check ;;
-    --remove) MODE=remove ;;
+    --check|--remove)
+      [ "$MODE" = install ] || die "Choose either --check or --remove, once."
+      MODE="${a#--}" ;;
+    --keep-copy) KEEP_COPY=1 ;;
     --skip-tests) TESTS=0 ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) die "Unknown argument '$a'. Use --check, --remove, --skip-tests, or nothing to install." ;;
+    -h|--help) sed -n '2,/^#   bash install.sh --skip-tests/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "Unknown argument '$a'. See --help for usage." ;;
   esac
 done
+if [ "$KEEP_COPY" = 1 ] && [ "$MODE" != remove ]; then die "--keep-copy requires --remove."; fi
+if [ "$TESTS" = 0 ] && [ "$MODE" != install ]; then die "--skip-tests is for installation only."; fi
 # A change goes live only when a person installs it: not from a command this server runs (it sets MAC_TERMINAL=1;
 # Mac Ops set MAC_OPS=1). A speed bump like the deny lists (outside_sandbox is a shell as you), and it says so.
 if { [ -n "${MAC_TERMINAL:-}" ] || [ -n "${MAC_OPS:-}" ]; } && [ "$MODE" != check ]; then
@@ -200,11 +206,22 @@ fi
 
 # ----------------------------------------------------------------- --remove --
 if [ "$MODE" = remove ]; then
+  if [ "$KEEP_COPY" = 0 ] && [ -d "$INST" ]; then
+    warn "Other clients using $INST will lose this server on restart. To detach Claude only, use --remove --keep-copy."
+  fi
   quit_claude
   say "Removing the $NAME entry"
   backup_cfg
   edit_cfg remove "$NAME"
-  if [ -d "$INST" ]; then chmod -R u+w "$INST" && rm -rf "$INST" && ok "Removed $INST"; fi
+  if [ -d "$INST" ]; then
+    if [ "$KEEP_COPY" = 1 ]; then
+      ok "Kept $INST for other clients"
+    else
+      chmod -R u+w "$INST"
+      rm -rf "$INST"
+      ok "Removed $INST"
+    fi
+  fi
   ok "Kept $STATE (audit log, job results). Running tmux sessions are not touched: tmux -L $SOCKET ls"
   { has_entry "$OLD_NAME" || [ -d "$OLD_INST" ]; } && warn "An old $OLD_TITLE install is still there (bash install.sh --check shows it); not touched"
   exit 0

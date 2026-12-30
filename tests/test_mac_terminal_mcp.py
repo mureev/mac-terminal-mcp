@@ -820,6 +820,76 @@ class Installer(unittest.TestCase):
         self.assertEqual(sorted(self.servers()), ["other"])
         self.assertFalse(os.path.exists(inst))
 
+    def test_help_warns_about_removing_the_shared_copy(self):
+        r = self.sh("--help")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Other clients", r.stdout)
+        self.assertIn("--remove --keep-copy", r.stdout)
+        self.assertIn("--skip-tests", r.stdout)
+
+    def test_rejects_conflicting_options_before_changes(self):
+        for args in (
+            ("--keep-copy",),
+            ("--check", "--keep-copy"),
+            ("--remove", "--check"),
+            ("--check", "--remove"),
+            ("--remove", "--skip-tests"),
+            ("--check", "--skip-tests"),
+        ):
+            with self.subTest(args=args):
+                r = self.sh(*args)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("STOPPED", r.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.dest, "backups")))
+                self.assertEqual(sorted(self.servers()), ["mac-ops", "other"])
+
+    @unittest.skipUnless(os.access("/usr/bin/python3", os.X_OK), "install.sh needs /usr/bin/python3")
+    def test_F4_remove_keep_copy_serves_another_client(self):
+        self.env["TMUX_TMPDIR"] = self.t
+        r = self.sh("--skip-tests")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        client = self.servers()["mac-terminal"]
+        r = self.sh("--remove", "--keep-copy")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.servers(), {"other": {"command": "keep-me"}})
+        self.assertTrue(os.path.isfile(client["env"]["MAC_TERMINAL_POLICY"]))
+
+        path = os.path.join(self.home, "example.txt")
+        with open(path, "w") as f:
+            f.write("Shared copy still works")
+        requests = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "other-client", "version": "1"},
+                    "capabilities": {},
+                    "protocolVersion": "2025-06-18",
+                },
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "read_file", "arguments": {"path": path}},
+            },
+        ]
+        r = subprocess.run(
+            [client["command"], *client["args"]],
+            env={**self.env, **client["env"]},
+            input="".join(json.dumps(msg) + "\n" for msg in requests),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        init, read = [json.loads(line)["result"] for line in r.stdout.splitlines()]
+        self.assertEqual(init["serverInfo"]["name"], "mac-terminal")
+        self.assertFalse(read.get("isError"), read)
+        self.assertIn("Shared copy still works", read["content"][0]["text"])
+
     def test_refuses_to_install_from_a_command_it_runs(self):
         for var in ("MAC_TERMINAL", "MAC_OPS"):
             r = self.sh(env=dict(self.env, **{var: "1"}))
