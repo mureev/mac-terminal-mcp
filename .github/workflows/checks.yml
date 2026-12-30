@@ -1,0 +1,68 @@
+name: Change checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      TITLE: ${{ github.event.pull_request.title }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install scanners in the runner temp directory
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o leaks.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  leaks.tar.gz' | sha256sum -c -
+          curl -fsSL https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o trivy.tar.gz
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz' | sha256sum -c -
+          python3 -m venv tools
+          tools/bin/python -m pip install semgrep==1.190.0 ruff==0.17.7
+          tar -xzf leaks.tar.gz -C tools/bin gitleaks
+          tar -xzf trivy.tar.gz -C tools/bin trivy
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Scan incoming commits for secrets
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          gitleaks git --config .gitleaks.toml --redact --log-opts="--diff-merges=first-parent $BASE..HEAD"
+          echo "Gitleaks passed for $BASE..$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Exercise gates and compare the actual merge result with its base
+        run: |
+          set -euo pipefail
+          trivy fs --disable-telemetry --download-db-only
+          GITHUB_STEP_SUMMARY="" python -B -m unittest discover -s ci -v
+          mkdir "$RUNNER_TEMP/base" "$RUNNER_TEMP/head"
+          git archive "$BASE" | tar -xf - -C "$RUNNER_TEMP/base"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/head"
+          python -B ci/check.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/head"
+
+      - name: Check the pull request title or the single commit on main
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$(git rev-list --count "$BASE..HEAD")" = 1
+            test -z "$(git rev-list --merges "$BASE..HEAD")"
+            TITLE=$(git log -1 --format=%s)
+          fi
+          pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore)(\([a-z0-9._/-]+\))?!?: [^[:space:]]'
+          [[ ${#TITLE} -le 72 && "$TITLE" =~ $pattern ]] || {
+            echo "Use a Conventional Commit title up to 72 characters."
+            exit 1
+          }

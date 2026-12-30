@@ -1,0 +1,5 @@
+format: json
+severity: [HIGH, CRITICAL]
+scan:
+  scanners: [vuln]
+  offline: true

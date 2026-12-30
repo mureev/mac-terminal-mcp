@@ -1,0 +1,24 @@
+rules:
+  - id: dynamic-python
+    languages: [python]
+    severity: HIGH
+    message: Avoid executing strings in the server process.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+  - id: implicit-shell
+    languages: [python]
+    severity: HIGH
+    message: Pass an argument vector or use the sandboxed command route.
+    pattern-either:
+      - pattern: subprocess.$CALL(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+  - id: unsafe-deserialization
+    languages: [python]
+    severity: CRITICAL
+    message: Use a data format that cannot run code.
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: marshal.loads(...)
