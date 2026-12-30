@@ -10,8 +10,8 @@ See the Actions summary for counts and the job log for new findings. Scanner err
   This stdlib project currently has none. It does not assess the Mac's Python or tmux.
 - Semgrep runs [three local rules](../.semgrep.yml) over Python. Moving an unchanged
   match within a file is fine. Adding a second copy fails the check.
-- Ruff lints all Python (E4, E7, E9, F) and checks formatting on added and replaced lines.
-  Use `ruff format --isolated --target-version py39 --line-length 120` on new files.
+- Ruff lints all Python (E4, E7, E9, F) and checks formatting across all Python files.
+  Use `ruff format --isolated --target-version py39 --line-length 120` on the affected files.
   For existing files review the diff carefully, since formatting can touch enclosing statements.
 
 To replay with the pinned workflow tools, run from the project root against committed files:
